@@ -574,6 +574,7 @@ extension PlaybackState on LumioAppState {
       case PlaybackEventType.play:
         _resumeFromSystem();
       case PlaybackEventType.pause:
+        _interruptionController.cancelPendingResume();
         _pauseFromSystem();
       case PlaybackEventType.toggle:
         togglePlaying();
@@ -588,7 +589,7 @@ extension PlaybackState on LumioAppState {
         );
         _pauseFromSystem();
       case PlaybackEventType.interruptionEnded:
-        if (_interruptionController.end()) {
+        if (_interruptionController.end() && event.mayResume) {
           _resumeFromSystem();
         }
       case PlaybackEventType.pictureInPictureChanged:

@@ -39,14 +39,17 @@ class _VideoPageState extends State<VideoPage>
   Widget build(BuildContext context) {
     final state = widget.state;
     final videoColor = LumioTheme.videoColor(context);
+    final capabilities = state.platformCapabilities;
     return Scaffold(
       appBar: AppBar(
         title: const Text('视频库'),
         actions: <Widget>[
           IconButton(
-            tooltip: state.platformCapabilities.supportsFolderPicker
-                ? '添加视频或文件夹'
-                : '扫描本地视频',
+            tooltip: capabilities.supportsFileImport
+                ? '导入视频文件'
+                : capabilities.supportsFolderPicker
+                    ? '添加视频或文件夹'
+                    : '扫描本地视频',
             onPressed: state.isUpdatingMediaSources || state.isScanningLibrary
                 ? null
                 : () => _addVideos(context, state),
@@ -90,7 +93,8 @@ class _VideoPageState extends State<VideoPage>
 }
 
 Future<void> _addVideos(BuildContext context, LumioAppState state) async {
-  if (state.platformCapabilities.supportsFolderPicker) {
+  final capabilities = state.platformCapabilities;
+  if (capabilities.supportsFileImport || capabilities.supportsFolderPicker) {
     await state.addVideoSources();
   } else {
     await state.scanMediaLibrary();
@@ -114,6 +118,7 @@ class _VideoList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final capabilities = state.platformCapabilities;
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: <Widget>[
@@ -122,9 +127,11 @@ class _VideoList extends StatelessWidget {
           _VideoEmptyState(
             icon: Icons.video_library_outlined,
             title: '还没有本地视频',
-            message: state.platformCapabilities.supportsFolderPicker
-                ? '选择 MP4、MOV 或 M4V 视频，也可添加视频所在的文件夹。不会复制源文件。'
-                : '扫描本机媒体，将有权限访问的视频加入视频库。',
+            message: capabilities.supportsFileImport
+                ? '从「文件」选择视频。忆光会保留一份应用内副本。'
+                : capabilities.supportsFolderPicker
+                    ? '选择 MP4、MOV 或 M4V 视频，也可添加视频所在的文件夹。不会复制源文件。'
+                    : '扫描本机媒体，将有权限访问的视频加入视频库。',
             actionLabel: state.isScanningLibrary || state.isUpdatingMediaSources
                 ? '正在导入…'
                 : '添加视频',

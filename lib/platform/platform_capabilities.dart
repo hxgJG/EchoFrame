@@ -5,6 +5,7 @@ class PlatformCapabilities {
     this.supportsSubtitlePreview = false,
     this.supportsSubtitleEditing = false,
     this.supportsSubtitleExport = false,
+    this.supportsFileImport = false,
     required this.supportsFolderPicker,
     required this.supportsPersistentFolderAccess,
     required this.supportsFileRename,
@@ -46,9 +47,9 @@ class PlatformCapabilities {
       );
     }
     if (Platform.isIOS) {
-      // iOS 采用主动导入：可播放、可出画面，但文件改名/移动/写标签、均衡器、
-      // 淡入淡出、画中画与系统媒体控制尚未接入。
+      // iOS 通过系统文件选择器主动导入，并提供系统媒体控制。
       return const PlatformCapabilities(
+        supportsFileImport: true,
         supportsFolderPicker: false,
         supportsPersistentFolderAccess: false,
         supportsFileRename: false,
@@ -60,7 +61,7 @@ class PlatformCapabilities {
         supportsBrightnessAdjustment: false,
         supportsEqualizer: false,
         supportsCrossfade: false,
-        supportsSystemMediaControls: false,
+        supportsSystemMediaControls: true,
         supportsPortableBackup: false,
         supportsDeviceTransfer: false,
         supportsAppUpdate: false,
@@ -104,6 +105,7 @@ class PlatformCapabilities {
     );
   }
 
+  final bool supportsFileImport;
   final bool supportsFolderPicker;
   final bool supportsSubtitlePreview;
   final bool supportsSubtitleEditing;

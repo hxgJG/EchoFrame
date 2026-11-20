@@ -62,7 +62,13 @@ class MusicHomePage extends StatelessWidget {
           const SizedBox(height: 16),
           if (!hasSongs)
             _EmptyMusicPanel(
-                onScan: () => state.selectSection(AppSection.settings))
+              importsFiles: state.platformCapabilities.supportsFileImport,
+              onAction: state.platformCapabilities.supportsFileImport
+                  ? state.isUpdatingMediaSources || state.isScanningLibrary
+                      ? null
+                      : state.addMediaSources
+                  : () => state.selectSection(AppSection.settings),
+            )
           else ...<Widget>[
             GridView.count(
               crossAxisCount: 2,
@@ -185,9 +191,10 @@ void _openSearch(BuildContext context, LumioAppState state) {
 }
 
 class _EmptyMusicPanel extends StatelessWidget {
-  const _EmptyMusicPanel({required this.onScan});
+  const _EmptyMusicPanel({required this.importsFiles, required this.onAction});
 
-  final VoidCallback onScan;
+  final bool importsFiles;
+  final VoidCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
@@ -208,7 +215,7 @@ class _EmptyMusicPanel extends StatelessWidget {
           Text('还没有音频媒体', style: textTheme.titleMedium),
           const SizedBox(height: 6),
           Text(
-            '可以在设置中扫描本机媒体；没有网络也能完成本地索引。',
+            importsFiles ? '从「文件」选择媒体，副本保存在忆光中。' : '可以在设置中扫描本机媒体；没有网络也能完成本地索引。',
             textAlign: TextAlign.center,
             style: textTheme.bodyMedium?.copyWith(
               color: scheme.onSurfaceVariant,
@@ -217,9 +224,10 @@ class _EmptyMusicPanel extends StatelessWidget {
           ),
           const SizedBox(height: 14),
           FilledButton.icon(
-            onPressed: onScan,
-            icon: const Icon(Icons.manage_search_rounded),
-            label: const Text('去扫描'),
+            onPressed: onAction,
+            icon: Icon(
+                importsFiles ? Icons.add_rounded : Icons.manage_search_rounded),
+            label: Text(importsFiles ? '导入媒体文件' : '去扫描'),
           ),
         ],
       ),

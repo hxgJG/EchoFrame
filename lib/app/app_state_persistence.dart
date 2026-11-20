@@ -44,6 +44,10 @@ extension PersistenceState on LumioAppState {
       return;
     }
     _backupStatusMessage = '已从最近备份恢复。';
+    if (_platformCapabilities.supportsFileImport) {
+      await _refreshMediaSources(notify: false);
+      _rebaseImportedMedia();
+    }
     _stopPlayback();
     _saveState(partitions: LumioAppState._allStoragePartitions);
     _notify();
@@ -55,6 +59,7 @@ extension PersistenceState on LumioAppState {
       if (persisted != null && _applyPersistedState(persisted)) {
         await _rebaseReceivedMedia();
         await _refreshMediaSources(notify: false);
+        if (_platformCapabilities.supportsFileImport) _rebaseImportedMedia();
         _notify();
         return;
       }

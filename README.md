@@ -11,7 +11,7 @@
 | Android | ✅ 主发布平台 | MediaStore 扫描、Media3 1.10.1 后台服务播放、PiP、均衡器、Crossfade、MP3 标签写回、批量分享、应用内更新 | 增量扫描、真机格式矩阵回归 |
 | macOS | 🟡 可用 | AVPlayer + FlutterTexture、沙盒书签授权、字幕工作台（编辑/校准/烧录导出）、桌面歌词、WebDAV 备份、Sparkle 应用内更新 | 临时签名未公证、桌面右键/多选、真实媒体矩阵验收 |
 | HarmonyOS | ⏸ 暂停 | 主动导入、AVPlayer/Texture 播放、Preferences 分区持久化、签名 HAP | 暂停原因：开发机缺少 DevEco Studio / HarmonyOS SDK，改动无法编译验证；恢复前需先补齐工具链 |
-| iOS | 🟡 可用 | 文档选择器主动导入、AVAsset 扫描、内嵌封面/首帧、AVPlayer + FlutterTexture 播放、分区状态持久化 | 后台与锁屏媒体控制、PiP、文件操作、真机回归 |
+| iOS | 🟡 可用 | 文件主动导入、AVAsset 扫描、内嵌封面与视频首帧、AVPlayer + FlutterTexture、后台音频与系统媒体控制、分区状态持久化 | PiP、文件操作、后台与锁屏真机回归 |
 
 功能状态的完整矩阵、决策记录和遗留问题见 [docs/FEATURE_STATUS.md](docs/FEATURE_STATUS.md)。
 

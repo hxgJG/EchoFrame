@@ -47,6 +47,14 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
       appBar: AppBar(
         title: const Text('音乐库'),
         actions: <Widget>[
+          if (state.platformCapabilities.supportsFileImport)
+            IconButton(
+              tooltip: '导入媒体文件',
+              onPressed: state.isUpdatingMediaSources || state.isScanningLibrary
+                  ? null
+                  : state.addMediaSources,
+              icon: const Icon(Icons.add_rounded),
+            ),
           PopupMenuButton<MusicSort>(
             tooltip: '排序',
             icon: const Icon(Icons.sort_rounded),
@@ -229,9 +237,11 @@ class _SongsTabState extends State<_SongsTab> {
           ),
         Expanded(
           child: allItems.isEmpty
-              ? const _MusicEmptyState(
+              ? _MusicEmptyState(
                   title: '没有找到音频',
-                  message: '可以到设置里扫描本机媒体，或检查读取权限。',
+                  message: widget.state.platformCapabilities.supportsFileImport
+                      ? '点按右上角的添加按钮，从「文件」导入音频。'
+                      : '可以到设置里扫描本机媒体，或检查读取权限。',
                 )
               : items.isEmpty
                   ? const _MusicEmptyState(

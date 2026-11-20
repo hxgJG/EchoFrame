@@ -205,9 +205,11 @@ extension MediaLibraryState on LumioAppState {
   Future<void> addVideoSources() => _addMediaSources(videos: true);
 
   Future<void> _addMediaSources({bool videos = false}) async {
-    if (!_platformCapabilities.supportsFolderPicker ||
+    final fileImport = _platformCapabilities.supportsFileImport;
+    if ((!fileImport && !_platformCapabilities.supportsFolderPicker) ||
         _isUpdatingMediaSources ||
-        _isScanningLibrary) {
+        _isScanningLibrary ||
+        (fileImport && !_lyricLibraryReady)) {
       return;
     }
     _isUpdatingMediaSources = true;
@@ -218,11 +220,16 @@ extension MediaLibraryState on LumioAppState {
           : await _mediaLibraryRepository.addSources();
       await _refreshMediaSources(notify: false);
       if (added.isNotEmpty) {
-        _libraryStatusMessage = '已添加媒体来源，正在建立索引。';
+        _libraryStatusMessage =
+            fileImport ? '已复制媒体文件，正在建立索引。' : '已添加媒体来源，正在建立索引。';
         await scanMediaLibrary();
       }
     } catch (error) {
-      _libraryStatusMessage = '添加媒体来源失败：$error';
+      _libraryStatusMessage = fileImport
+          ? (error is PlatformException ? error.message : null) ??
+              '导入媒体失败：$error'
+          : '添加媒体来源失败：$error';
+      if (fileImport) _mediaScanStatusMessage = _libraryStatusMessage;
     } finally {
       _isUpdatingMediaSources = false;
       _notify();
@@ -259,13 +266,44 @@ extension MediaLibraryState on LumioAppState {
   }
 
   Future<void> _refreshMediaSources({bool notify = true}) async {
-    if (!_platformCapabilities.supportsPersistentFolderAccess) {
+    if (!_platformCapabilities.supportsPersistentFolderAccess &&
+        !_platformCapabilities.supportsFileImport) {
       return;
     }
     _mediaSources = await _mediaLibraryRepository.listSources();
     if (notify) {
       _notify();
     }
+  }
+
+  void _rebaseImportedMedia() {
+    final root = _mediaSources
+        .where((source) => source.id == 'ios-imported' && source.isAvailable)
+        .firstOrNull
+        ?.resolvedPath;
+    if (root == null || root.isEmpty) return;
+    MediaItem rebase(MediaItem item) {
+      final name = item.relativePath;
+      if (item.sourceId != 'ios-imported' ||
+          name == null ||
+          name.isEmpty ||
+          name == '.' ||
+          name == '..' ||
+          name.contains('/') ||
+          name.contains('\u0000')) {
+        return item;
+      }
+      final path = '$root/$name';
+      return item.path == path && item.folder == root
+          ? item
+          : item.copyWith(path: path, folder: root);
+    }
+
+    _audioItems = _audioItems.map(rebase).toList(growable: false);
+    _videoItems = _videoItems.map(rebase).toList(growable: false);
+    final current = _currentItem;
+    if (current != null)
+      _currentItem = _findItem(current.id) ?? rebase(current);
   }
 
   Future<MediaFileOperationResult> _performFileOperation(

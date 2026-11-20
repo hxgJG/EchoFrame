@@ -1,12 +1,9 @@
 import AVFoundation
 import Flutter
+import MediaPlayer
 import UIKit
 
-/// iOS 播放：AVPlayer 负责音频与视频解码，视频帧经 FlutterTexture 交给 Flutter 渲染。
-///
-/// 首版覆盖播放/暂停/跳转/倍速/音量与结束、状态、画面尺寸、错误事件；
-/// 均衡器、淡入淡出、系统媒体控制与画中画在 iOS 上尚未接入，
-/// Dart 侧已通过平台能力模型隐藏对应入口，这里对相关方法返回空实现。
+/// 使用 AVPlayer 解码本地媒体，并向 Flutter 和系统媒体控制同步状态。
 final class LumioPlaybackPlugin: NSObject, FlutterPlugin, FlutterTexture {
   private let channel: FlutterMethodChannel
   private let textures: FlutterTextureRegistry
@@ -18,7 +15,9 @@ final class LumioPlaybackPlugin: NSObject, FlutterPlugin, FlutterTexture {
   private var endObserver: NSObjectProtocol?
   private var statusObservation: NSKeyValueObservation?
   private var timeControlObservation: NSKeyValueObservation?
+  private let pixelBufferLock = NSLock()
   private var latestPixelBuffer: CVPixelBuffer?
+  private var remoteTargets: [(MPRemoteCommand, Any)] = []
   private var preferredRate: Float = 1
   private var lastReportedSize: CGSize = .zero
 
@@ -34,12 +33,17 @@ final class LumioPlaybackPlugin: NSObject, FlutterPlugin, FlutterTexture {
     self.textures = textures
     channel = FlutterMethodChannel(name: "lumio/playback", binaryMessenger: messenger)
     super.init()
-    configureAudioSession()
-    timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
-      guard let self else { return }
-      let playing = player.timeControlStatus == .playing
-      self.channel.invokeMethod("nativePlaybackStateChanged", arguments: ["isPlaying": playing])
-      playing ? self.startDisplayLink() : self.stopDisplayLink()
+    configureRemoteCommands()
+    timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.updateNowPlaying()
+        if self.player.timeControlStatus == .playing {
+          self.startDisplayLink()
+        } else {
+          self.stopDisplayLink()
+        }
+      }
     }
     NotificationCenter.default.addObserver(
       self,
@@ -57,6 +61,9 @@ final class LumioPlaybackPlugin: NSObject, FlutterPlugin, FlutterTexture {
     statusObservation?.invalidate()
     timeControlObservation?.invalidate()
     NotificationCenter.default.removeObserver(self)
+    for (command, target) in remoteTargets {
+      command.removeTarget(target)
+    }
     if textureId >= 0 {
       textures.unregisterTexture(textureId)
     }
@@ -73,16 +80,28 @@ final class LumioPlaybackPlugin: NSObject, FlutterPlugin, FlutterTexture {
       startPlayback(path: path, values: values, result: result)
     case "pause":
       player.pause()
+      updateNowPlaying()
       result(nil)
     case "resume":
-      player.rate = preferredRate
-      result(nil)
+      guard player.currentItem != nil else {
+        result(FlutterError(code: "missingMedia", message: "当前没有已加载的媒体。", details: nil))
+        return
+      }
+      do {
+        try activateAudioSession()
+        if let item = player.currentItem, item.duration.seconds.isFinite,
+           item.duration.seconds > 0, player.currentTime() >= item.duration {
+          player.seek(to: .zero)
+        }
+        player.playImmediately(atRate: preferredRate)
+        updateNowPlaying()
+        result(nil)
+      } catch {
+        result(audioSessionError(error))
+      }
     case "stop":
-      player.pause()
-      player.replaceCurrentItem(with: nil)
-      currentMetadata = [:]
-      stopDisplayLink()
-      releaseVideoOutput()
+      resetPlayer()
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
       result(nil)
     case "seek":
       let positionMs = (call.arguments as? [String: Any])?["positionMs"] as? NSNumber
@@ -90,7 +109,13 @@ final class LumioPlaybackPlugin: NSObject, FlutterPlugin, FlutterTexture {
         seconds: max(0, (positionMs?.doubleValue ?? 0) / 1000),
         preferredTimescale: 600
       )
-      player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+      player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+        guard finished else { return }
+        DispatchQueue.main.async { [weak self] in
+          self?.updateNowPlaying()
+          self?.step()
+        }
+      }
       result(nil)
     case "position":
       let seconds = CMTimeGetSeconds(player.currentTime())
@@ -101,6 +126,7 @@ final class LumioPlaybackPlugin: NSObject, FlutterPlugin, FlutterTexture {
       if player.timeControlStatus == .playing {
         player.rate = preferredRate
       }
+      updateNowPlaying()
       result(nil)
     case "setVolumeScale":
       let scale = (call.arguments as? [String: Any])?["scale"] as? NSNumber
@@ -120,33 +146,39 @@ final class LumioPlaybackPlugin: NSObject, FlutterPlugin, FlutterTexture {
 
   private func startPlayback(path: String, values: [String: Any], result: @escaping FlutterResult) {
     let url = URL(fileURLWithPath: path)
+    resetPlayer()
     guard FileManager.default.fileExists(atPath: url.path) else {
       result(FlutterError(code: "missingFile", message: "媒体文件不存在或已被移动。", details: nil))
       return
     }
+    do {
+      try activateAudioSession()
+    } catch {
+      result(audioSessionError(error))
+      return
+    }
     currentMetadata = values
     let item = AVPlayerItem(url: url)
-    if let endObserver {
-      NotificationCenter.default.removeObserver(endObserver)
-    }
     endObserver = NotificationCenter.default.addObserver(
       forName: .AVPlayerItemDidPlayToEndTime,
       object: item,
       queue: .main
-    ) { [weak self] _ in
-      guard let self else { return }
-      self.channel.invokeMethod(
-        "completed",
-        arguments: ["mediaId": self.currentMetadata["mediaId"] as? String ?? ""]
-      )
+    ) { [weak self, weak item] _ in
+      guard let self, let item, self.player.currentItem === item else { return }
+      self.updateNowPlaying()
+      self.channel.invokeMethod("completed", arguments: ["mediaId": values["mediaId"] as? String ?? ""])
     }
-    statusObservation?.invalidate()
     statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
-      guard let self, item.status == .failed else { return }
-      self.channel.invokeMethod("error", arguments: [
-        "mediaId": self.currentMetadata["mediaId"] as? String ?? "",
-        "message": item.error?.localizedDescription ?? "播放失败。",
-      ])
+      guard item.status == .failed else { return }
+      DispatchQueue.main.async { [weak self, weak item] in
+        guard let self, let item, self.player.currentItem === item else { return }
+        self.resetPlayer()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        self.channel.invokeMethod("error", arguments: [
+          "mediaId": values["mediaId"] as? String ?? "",
+          "message": item.error?.localizedDescription ?? "播放失败。",
+        ])
+      }
     }
     player.replaceCurrentItem(with: item)
     let positionMs = (values["positionMs"] as? NSNumber)?.doubleValue ?? 0
@@ -158,10 +190,9 @@ final class LumioPlaybackPlugin: NSObject, FlutterPlugin, FlutterTexture {
     if isVideo {
       attachVideoOutput(to: item)
       payload["textureId"] = textureId
-    } else {
-      releaseVideoOutput()
     }
-    player.rate = preferredRate
+    player.playImmediately(atRate: preferredRate)
+    updateNowPlaying()
     result(payload)
   }
 
@@ -178,7 +209,7 @@ final class LumioPlaybackPlugin: NSObject, FlutterPlugin, FlutterTexture {
     let output = AVPlayerItemVideoOutput(pixelBufferAttributes: attributes)
     item.add(output)
     videoOutput = output
-    latestPixelBuffer = nil
+    setPixelBuffer(nil)
     lastReportedSize = .zero
     channel.invokeMethod("videoTextureChanged", arguments: ["textureId": textureId])
     reportVideoSize(item)
@@ -199,7 +230,7 @@ final class LumioPlaybackPlugin: NSObject, FlutterPlugin, FlutterTexture {
       item.remove(videoOutput)
     }
     videoOutput = nil
-    latestPixelBuffer = nil
+    setPixelBuffer(nil)
   }
 
   private func startDisplayLink() {
@@ -215,11 +246,11 @@ final class LumioPlaybackPlugin: NSObject, FlutterPlugin, FlutterTexture {
   }
 
   @objc private func step() {
-    guard let output = videoOutput else { return }
+    guard let output = videoOutput, UIApplication.shared.applicationState != .background else { return }
     let time = player.currentTime()
     if output.hasNewPixelBuffer(forItemTime: time),
        let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) {
-      latestPixelBuffer = buffer
+      setPixelBuffer(buffer)
       textures.textureFrameAvailable(textureId)
       if let item = player.currentItem {
         reportVideoSize(item)
@@ -227,29 +258,119 @@ final class LumioPlaybackPlugin: NSObject, FlutterPlugin, FlutterTexture {
     }
   }
 
+  private func setPixelBuffer(_ buffer: CVPixelBuffer?) {
+    pixelBufferLock.lock()
+    defer { pixelBufferLock.unlock() }
+    latestPixelBuffer = buffer
+  }
+
   func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+    pixelBufferLock.lock()
+    defer { pixelBufferLock.unlock() }
     guard let buffer = latestPixelBuffer else { return nil }
     return Unmanaged.passRetained(buffer)
   }
 
   // MARK: - 音频会话
 
-  private func configureAudioSession() {
+  private func activateAudioSession() throws {
     let session = AVAudioSession.sharedInstance()
-    try? session.setCategory(.playback, mode: .default, options: [])
-    try? session.setActive(true)
+    try session.setCategory(.playback, mode: .default)
+    try session.setActive(true)
+  }
+
+  private func audioSessionError(_ error: Error) -> FlutterError {
+    FlutterError(code: "audioSession", message: "无法启动音频会话：\(error.localizedDescription)", details: nil)
   }
 
   @objc private func handleInterruption(_ notification: Notification) {
     guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
           let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
-    switch type {
-    case .began:
-      channel.invokeMethod("interruptionBegan", arguments: ["mayResume": true])
-    case .ended:
-      channel.invokeMethod("interruptionEnded", arguments: nil)
-    @unknown default:
-      break
+    let options = AVAudioSession.InterruptionOptions(
+      rawValue: notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+    )
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.player.currentItem != nil else { return }
+      switch type {
+      case .began:
+        self.player.pause()
+        self.updateNowPlaying()
+        self.channel.invokeMethod("interruptionBegan", arguments: ["mayResume": true])
+      case .ended:
+        self.channel.invokeMethod("interruptionEnded", arguments: ["mayResume": options.contains(.shouldResume)])
+      @unknown default:
+        break
+      }
     }
+  }
+
+  private func resetPlayer() {
+    stopDisplayLink()
+    statusObservation?.invalidate()
+    statusObservation = nil
+    if let endObserver {
+      NotificationCenter.default.removeObserver(endObserver)
+      self.endObserver = nil
+    }
+    player.pause()
+    releaseVideoOutput()
+    player.replaceCurrentItem(with: nil)
+    currentMetadata.removeAll()
+    updateNowPlaying()
+  }
+
+  // MARK: - 系统媒体控制
+
+  private func configureRemoteCommands() {
+    let center = MPRemoteCommandCenter.shared()
+    let commands: [(MPRemoteCommand, String)] = [
+      (center.playCommand, "play"),
+      (center.pauseCommand, "pause"),
+      (center.togglePlayPauseCommand, "toggle"),
+      (center.nextTrackCommand, "next"),
+      (center.previousTrackCommand, "previous"),
+    ]
+    for (command, method) in commands {
+      command.isEnabled = false
+      let target = command.addTarget { [weak self] _ in
+        guard self != nil else { return .noActionableNowPlayingItem }
+        DispatchQueue.main.async { [weak self] in
+          guard let self, self.currentMetadata["kind"] as? String == "audio",
+                self.player.currentItem != nil else { return }
+          if method == "pause" {
+            self.player.pause()
+            self.updateNowPlaying()
+          }
+          self.channel.invokeMethod(method, arguments: nil)
+        }
+        return .success
+      }
+      remoteTargets.append((command, target))
+    }
+  }
+
+  private func updateNowPlaying() {
+    let center = MPNowPlayingInfoCenter.default()
+    let hasAudio = currentMetadata["kind"] as? String == "audio" && player.currentItem != nil
+    for (command, _) in remoteTargets where command.isEnabled != hasAudio {
+      command.isEnabled = hasAudio
+    }
+    guard hasAudio else {
+      center.nowPlayingInfo = nil
+      return
+    }
+    let elapsed = player.currentTime().seconds
+    let duration = (currentMetadata["durationMs"] as? NSNumber)?.doubleValue ?? 0
+    var info: [String: Any] = [
+      MPMediaItemPropertyTitle: currentMetadata["title"] as? String ?? "",
+      MPMediaItemPropertyArtist: currentMetadata["artist"] as? String ?? "",
+      MPMediaItemPropertyAlbumTitle: currentMetadata["album"] as? String ?? "",
+      MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed.isFinite ? max(0, elapsed) : 0,
+      MPNowPlayingInfoPropertyPlaybackRate: player.timeControlStatus == .playing ? player.rate : 0,
+    ]
+    if duration > 0 {
+      info[MPMediaItemPropertyPlaybackDuration] = duration / 1000
+    }
+    center.nowPlayingInfo = info
   }
 }

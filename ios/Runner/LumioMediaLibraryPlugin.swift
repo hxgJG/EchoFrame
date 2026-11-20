@@ -7,10 +7,13 @@ import UniformTypeIdentifiers
 ///
 /// 选中的音视频会被复制进应用沙盒的 `Media` 目录，之后由本插件负责
 /// 元数据读取、封面抽取与视频首帧。来源列表固定为该目录一项。
-final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate {
+final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate,
+  UIAdaptivePresentationControllerDelegate
+{
   private let channel: FlutterMethodChannel
   private let queue = DispatchQueue(label: "com.hxg.lumio.media")
   private var pendingPicker: FlutterResult?
+  private weak var activePicker: UIDocumentPickerViewController?
   private var pickerIsVideo = false
 
   private var mediaDirectory: URL {
@@ -55,7 +58,11 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDe
     case "loadArtwork":
       queue.async { [weak self] in
         guard let self else { return }
-        self.loadArtwork(arguments: call.arguments, result: result)
+        if (call.arguments as? [String: Any])?["kind"] as? String == "video" {
+          self.loadVideoFrame(arguments: call.arguments, result: result)
+        } else {
+          self.loadArtwork(arguments: call.arguments, result: result)
+        }
       }
     case "loadVideoFrame":
       queue.async { [weak self] in
@@ -76,71 +83,116 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDe
       result(FlutterError(code: "busy", message: "已有文件选择器正在打开。", details: nil))
       return
     }
-    pendingPicker = result
-    pickerIsVideo = videos
-    DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      let picker: UIDocumentPickerViewController
-      if #available(iOS 14.0, *) {
-        let types: [UTType] = videos ? [.movie, .video] : [.audio]
-        picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
-      } else {
-        let types = videos ? ["public.movie"] : ["public.audio"]
-        picker = UIDocumentPickerViewController(documentTypes: types, in: .import)
-      }
-      picker.delegate = self
-      picker.allowsMultipleSelection = true
-      self.topViewController()?.present(picker, animated: true)
+    guard let presenter = topViewController(), !presenter.isBeingDismissed,
+          !presenter.isBeingPresented, presenter.viewIfLoaded?.window != nil else {
+      result(FlutterError(code: "pickerUnavailable", message: "暂时无法打开文件选择器，请返回应用后重试。", details: nil))
+      return
     }
+    let picker: UIDocumentPickerViewController
+    if #available(iOS 14.0, *) {
+      let types: [UTType] = videos ? [.movie, .video] : [.audio, .movie, .video]
+      picker = UIDocumentPickerViewController(forOpeningContentTypes: types)
+    } else {
+      let types = videos ? ["public.movie", "public.video"] : ["public.audio", "public.movie", "public.video"]
+      picker = UIDocumentPickerViewController(documentTypes: types, in: .open)
+    }
+    pendingPicker = result
+    activePicker = picker
+    pickerIsVideo = videos
+    picker.delegate = self
+    picker.allowsMultipleSelection = true
+    picker.presentationController?.delegate = self
+    presenter.present(picker, animated: true)
   }
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-    guard let result = pendingPicker else { return }
-    pendingPicker = nil
+    guard activePicker === controller, pendingPicker != nil else { return }
+    activePicker = nil
     guard !urls.isEmpty else {
-      result([Any]())
+      completePicker(value: [Any]())
       return
     }
-    queue.async { [weak self] in
-      guard let self else { return }
+    let videosOnly = pickerIsVideo
+    queue.async {
       do {
-        for url in urls {
-          try self.importFile(at: url)
-        }
-        self.finish(result, value: [self.sourcePayload()])
+        try self.importFiles(urls, videosOnly: videosOnly)
+        let source = self.sourcePayload()
+        DispatchQueue.main.async { self.completePicker(value: [source]) }
       } catch {
-        self.finish(result, value: FlutterError(
-          code: "importFailed",
-          message: "导入失败：\(error.localizedDescription)",
-          details: nil
-        ))
+        DispatchQueue.main.async {
+          self.completePicker(value: FlutterError(
+            code: "importFailed",
+            message: "导入失败：\(error.localizedDescription)",
+            details: nil
+          ))
+        }
       }
     }
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-    pendingPicker?(nil)
+    guard activePicker === controller else { return }
+    completePicker(value: [Any]())
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    guard activePicker === presentationController.presentedViewController else { return }
+    completePicker(value: [Any]())
+  }
+
+  private func completePicker(value: Any?) {
+    let result = pendingPicker
+    activePicker = nil
     pendingPicker = nil
+    result?(value)
+  }
+
+  private func importFiles(_ urls: [URL], videosOnly: Bool) throws {
+    let manager = FileManager.default
+    var imported: [URL] = []
+    do {
+      for url in urls {
+        let ext = url.pathExtension.lowercased()
+        guard Self.videoExtensions.contains(ext) ||
+                (!videosOnly && Self.audioExtensions.contains(ext)) else {
+          throw NSError(domain: "com.hxg.lumio.import", code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "不支持的媒体文件：\(url.lastPathComponent)"])
+        }
+        imported.append(try importFile(at: url))
+      }
+    } catch {
+      // 只撤销本次已经复制的文件，保留以前导入的媒体和用户原件。
+      for url in imported { try? manager.removeItem(at: url) }
+      throw error
+    }
   }
 
   /// 把选中文件复制进沙盒；同名文件自动追加序号，不覆盖已导入内容。
-  private func importFile(at url: URL) throws {
+  private func importFile(at url: URL) throws -> URL {
     let manager = FileManager.default
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     let destination = uniqueDestination(for: url.lastPathComponent)
+    let temporary = mediaDirectory.appendingPathComponent(".import-\(UUID().uuidString)")
+    defer { try? manager.removeItem(at: temporary) }
     // 使用协调读取，兼容 iCloud Drive 等尚未下载到本地的文件。
     var coordinationError: NSError?
     var copyError: Error?
     NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { readable in
       do {
-        try manager.copyItem(at: readable, to: destination)
+        let values = try readable.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else {
+          throw CocoaError(.fileReadUnsupportedScheme)
+        }
+        try manager.copyItem(at: readable, to: temporary)
       } catch {
         copyError = error
       }
     }
     if let coordinationError { throw coordinationError }
     if let copyError { throw copyError }
+    try manager.moveItem(at: temporary, to: destination)
+    return destination
   }
 
   private func uniqueDestination(for fileName: String) -> URL {
@@ -325,7 +377,7 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDe
     let generator = AVAssetImageGenerator(asset: asset)
     generator.appliesPreferredTrackTransform = true
     generator.maximumSize = CGSize(width: 480, height: 480)
-    guard let image = try? generator.copyCGImage(at: CMTime(seconds: 0.1, preferredTimescale: 600), actualTime: nil),
+    guard let image = try? generator.copyCGImage(at: .zero, actualTime: nil),
           let data = UIImage(cgImage: image).jpegData(compressionQuality: 0.8) else {
       finish(result, value: nil)
       return
@@ -348,10 +400,16 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDe
   // MARK: - 辅助
 
   private func topViewController() -> UIViewController? {
-    let scene = UIApplication.shared.connectedScenes
+    let application = UIApplication.shared
+    guard application.applicationState != .background else { return nil }
+    let keyWindow = application.connectedScenes
       .compactMap { $0 as? UIWindowScene }
-      .first { $0.activationState == .foregroundActive }
-    var controller = scene?.windows.first { $0.isKeyWindow }?.rootViewController
+      .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+      .flatMap { $0.windows }
+      .first { $0.isKeyWindow }
+    // 旧版 Flutter Runner 由 AppDelegate 管理窗口，可没有活动的 UIWindowScene。
+    let window = keyWindow ?? (application.delegate?.window ?? nil)
+    var controller = window?.rootViewController
     while let presented = controller?.presentedViewController {
       controller = presented
     }

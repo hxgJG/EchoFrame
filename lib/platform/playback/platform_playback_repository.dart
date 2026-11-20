@@ -276,7 +276,10 @@ class PlatformPlaybackRepository implements PlaybackRepository {
         );
       case 'interruptionEnded':
         _events.add(
-          const PlaybackEvent(type: PlaybackEventType.interruptionEnded),
+          PlaybackEvent(
+            type: PlaybackEventType.interruptionEnded,
+            mayResume: values['mayResume'] != false,
+          ),
         );
       case 'pipModeChanged':
         _events.add(

@@ -48,6 +48,8 @@ class SettingsDetailPage extends StatelessWidget {
   Widget _buildContent(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final capabilities = state.platformCapabilities;
+    final showsFolderFilters =
+        !capabilities.supportsFolderPicker && !capabilities.supportsFileImport;
     return Scaffold(
       appBar: AppBar(title: Text(category.title)),
       body: ListView(
@@ -526,6 +528,22 @@ class SettingsDetailPage extends StatelessWidget {
           if (category == SettingsCategory.library) ...[
             _SettingsCard(
               children: <Widget>[
+                if (capabilities.supportsFileImport)
+                  _SettingsChoiceTile(
+                    leading: const Icon(Icons.file_upload_outlined),
+                    title: const Text('导入媒体文件'),
+                    subtitle: const Text('从「文件」选择音频或视频，副本保存在忆光中。'),
+                    expandControl: false,
+                    control: FilledButton.icon(
+                      onPressed: state.isUpdatingMediaSources ||
+                              state.isScanningLibrary
+                          ? null
+                          : state.addMediaSources,
+                      icon: const Icon(Icons.add_rounded),
+                      label:
+                          Text(state.isUpdatingMediaSources ? '导入中…' : '选择文件'),
+                    ),
+                  ),
                 if (capabilities.supportsFolderPicker) ...<Widget>[
                   _SettingsChoiceTile(
                     leading: const Icon(Icons.create_new_folder_rounded),
@@ -584,7 +602,10 @@ class SettingsDetailPage extends StatelessWidget {
                           child: CircularProgressIndicator(strokeWidth: 2.5),
                         )
                       : const Icon(Icons.manage_search_rounded),
-                  title: const Text('扫描/导入本机媒体', maxLines: 2),
+                  title: Text(
+                    capabilities.supportsFileImport ? '刷新已导入媒体' : '扫描/导入本机媒体',
+                    maxLines: 2,
+                  ),
                   subtitle: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
@@ -621,14 +642,20 @@ class SettingsDetailPage extends StatelessWidget {
                   expandControl: false,
                   control: state.isScanningLibrary
                       ? OutlinedButton.icon(
-                          onPressed: state.cancelMediaLibraryScan,
+                          onPressed: capabilities.supportsFileImport
+                              ? null
+                              : state.cancelMediaLibraryScan,
                           icon: const Icon(Icons.stop_rounded),
                           label: const Text('取消'),
                         )
                       : FilledButton.icon(
-                          onPressed: state.scanMediaLibrary,
+                          onPressed: capabilities.supportsFileImport &&
+                                  state.isUpdatingMediaSources
+                              ? null
+                              : state.scanMediaLibrary,
                           icon: const Icon(Icons.refresh_rounded),
-                          label: const Text('开始'),
+                          label: Text(
+                              capabilities.supportsFileImport ? '刷新' : '开始'),
                         ),
                 ),
                 _SettingsChoiceTile(
@@ -647,7 +674,7 @@ class SettingsDetailPage extends StatelessWidget {
                     child: const Text('恢复'),
                   ),
                 ),
-                if (!capabilities.supportsFolderPicker)
+                if (showsFolderFilters)
                   ListTile(
                     leading: const Icon(Icons.folder_open_rounded),
                     title: const Text('包含文件夹'),
@@ -662,7 +689,7 @@ class SettingsDetailPage extends StatelessWidget {
                       icon: const Icon(Icons.add_rounded),
                     ),
                   ),
-                if (!capabilities.supportsFolderPicker &&
+                if (showsFolderFilters &&
                     state.settings.includedFolders.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -680,7 +707,7 @@ class SettingsDetailPage extends StatelessWidget {
                           .toList(),
                     ),
                   ),
-                if (!capabilities.supportsFolderPicker)
+                if (showsFolderFilters)
                   ListTile(
                     leading: const Icon(Icons.folder_off_rounded),
                     title: const Text('排除文件夹'),
@@ -695,7 +722,7 @@ class SettingsDetailPage extends StatelessWidget {
                       icon: const Icon(Icons.add_rounded),
                     ),
                   ),
-                if (!capabilities.supportsFolderPicker &&
+                if (showsFolderFilters &&
                     state.settings.excludedFolders.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),

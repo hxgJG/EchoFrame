@@ -78,6 +78,10 @@ class PlatformMediaLibraryRepository implements MediaLibraryRepository {
     if (!Platform.isMacOS && !Platform.isIOS) {
       return const <MediaSource>[];
     }
+    if (Platform.isIOS) {
+      final raw = await _channel.invokeListMethod<Object?>('addSources');
+      return _parseSources(raw);
+    }
     try {
       final raw = await _channel.invokeListMethod<Object?>('addSources');
       return _parseSources(raw);
