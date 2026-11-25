@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../core/models/media_item.dart';
+import '../../shared/widgets/content_width.dart';
 import '../../shared/widgets/media_tile.dart';
 import '../../shared/widgets/metric_card.dart';
 import '../../shared/widgets/section_header.dart';
@@ -55,92 +56,128 @@ class MusicHomePage extends StatelessWidget {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-        children: <Widget>[
-          _WelcomePanel(totalSongs: state.audioCount),
-          const SizedBox(height: 16),
-          if (!hasSongs)
-            _EmptyMusicPanel(
-              importsFiles: state.platformCapabilities.supportsFileImport,
-              onAction: state.platformCapabilities.supportsFileImport
-                  ? state.isUpdatingMediaSources || state.isScanningLibrary
-                      ? null
-                      : state.addMediaSources
-                  : () => state.selectSection(AppSection.settings),
-            )
-          else ...<Widget>[
-            GridView.count(
-              crossAxisCount: 2,
-              crossAxisSpacing: 10,
-              mainAxisSpacing: 10,
-              childAspectRatio: 1.45,
+      body: LayoutBuilder(builder: (context, constraints) {
+        final wide = isWideLayout(constraints.maxWidth);
+        final metrics = GridView(
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: isWideLayout(constraints.maxWidth)
+                ? 4
+                : isMediumLayout(constraints.maxWidth)
+                    ? 2
+                    : 1,
+            crossAxisSpacing: 10,
+            mainAxisSpacing: 10,
+            mainAxisExtent: 64,
+          ),
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          children: <Widget>[
+            MetricCard(
+              icon: Icons.history_rounded,
+              label: '最近播放',
+              value: '${mostPlayed.first.playCount} 次',
+              color: audioColor,
+              onTap: () => selectAudioItem(context, state, mostPlayed.first),
+            ),
+            MetricCard(
+              icon: Icons.fiber_new_rounded,
+              label: '最近添加',
+              value: '${recent.length} 首',
+              color: scheme.tertiary,
+              onTap: () => selectAudioItem(context, state, recent.first),
+            ),
+            MetricCard(
+              icon: Icons.local_fire_department_rounded,
+              label: '最多播放',
+              value: mostPlayed.first.title,
+              color: scheme.secondary,
+              onTap: () => selectAudioItem(context, state, mostPlayed.first),
+            ),
+            MetricCard(
+              icon: Icons.shuffle_rounded,
+              label: '随机全部',
+              value: '随机',
+              color: scheme.primary,
+              onTap: () => state.shuffleAll(MediaKind.audio),
+            ),
+          ],
+        );
+
+        final recommendation = <Widget>[
+          SectionHeader(
+            title: '推荐',
+            actionLabel: '全部歌曲',
+            onAction: () => state.selectSection(AppSection.music),
+          ),
+          _SuggestionCard(
+            item: recent.first,
+            count: recent.length,
+            onPlay: () => state.play(recent.first),
+          ),
+        ];
+
+        final recentlyPlayed = <Widget>[
+          const SectionHeader(title: '最近播放'),
+          if (wide)
+            GridView(
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                crossAxisSpacing: 10,
+                mainAxisSpacing: 10,
+                mainAxisExtent: 72,
+              ),
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
-              children: <Widget>[
-                MetricCard(
-                  icon: Icons.history_rounded,
-                  label: '最近播放',
-                  value: '${mostPlayed.first.playCount} 次',
-                  color: audioColor,
-                  onTap: () =>
-                      selectAudioItem(context, state, mostPlayed.first),
-                ),
-                MetricCard(
-                  icon: Icons.fiber_new_rounded,
-                  label: '最近添加',
-                  value: '${recent.length} 首',
-                  color: scheme.tertiary,
-                  onTap: () => selectAudioItem(context, state, recent.first),
-                ),
-                MetricCard(
-                  icon: Icons.local_fire_department_rounded,
-                  label: '最多播放',
-                  value: mostPlayed.first.title,
-                  color: scheme.secondary,
-                  onTap: () =>
-                      selectAudioItem(context, state, mostPlayed.first),
-                ),
-                MetricCard(
-                  icon: Icons.shuffle_rounded,
-                  label: '随机全部',
-                  value: '随机',
-                  color: scheme.primary,
-                  onTap: () => state.shuffleAll(MediaKind.audio),
-                ),
-              ],
-            ),
-            SectionHeader(
-              title: '推荐',
-              actionLabel: '全部歌曲',
-              onAction: () => state.selectSection(AppSection.music),
-            ),
-            _SuggestionCard(
-              item: recent.first,
-              count: recent.length,
-              onPlay: () => state.play(recent.first),
-            ),
-            const SizedBox(height: 12),
+              children: mostPlayed
+                  .map((item) => _AlbumRow(
+                        item: item,
+                        onTap: () => selectAudioItem(context, state, item),
+                      ))
+                  .toList(growable: false),
+            )
+          else
             SizedBox(
               height: 124,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: mostPlayed.length,
                 separatorBuilder: (_, __) => const SizedBox(width: 10),
-                itemBuilder: (context, index) {
-                  final item = mostPlayed[index];
-                  return _HorizontalAlbum(
-                    item: item,
-                    onTap: () => selectAudioItem(context, state, item),
-                  );
-                },
+                itemBuilder: (context, index) => _HorizontalAlbum(
+                  item: mostPlayed[index],
+                  onTap: () =>
+                      selectAudioItem(context, state, mostPlayed[index]),
+                ),
               ),
             ),
-            SectionHeader(
-              title: '最近艺术家',
-              actionLabel: '查看全部',
-              onAction: () => state.selectSection(AppSection.music),
-            ),
+        ];
+
+        final artists = state.artists.take(wide ? 12 : state.artists.length);
+        final artistsSection = <Widget>[
+          SectionHeader(
+            title: '最近艺术家',
+            actionLabel: '查看全部',
+            onAction: () => state.selectSection(AppSection.music),
+          ),
+          if (wide)
+            Wrap(
+              spacing: 14,
+              runSpacing: 12,
+              children: artists
+                  .map((artist) => _ArtistBubble(
+                        name: artist,
+                        color: LumioTheme.mediaContainerColor(
+                          MediaKind.audio,
+                          context,
+                        ),
+                        onTap: () => selectAudioItem(
+                          context,
+                          state,
+                          state.itemsForArtist(artist).first,
+                        ),
+                      ))
+                  .toList(growable: false),
+            )
+          else
             SizedBox(
               height: 96,
               child: ListView.separated(
@@ -149,37 +186,99 @@ class MusicHomePage extends StatelessWidget {
                 separatorBuilder: (_, __) => const SizedBox(width: 12),
                 itemBuilder: (context, index) {
                   final artist = state.artists[index];
-                  final item = state.itemsForArtist(artist).first;
                   return _ArtistBubble(
                     name: artist,
                     color: LumioTheme.mediaContainerColor(
                       MediaKind.audio,
                       context,
                     ),
-                    onTap: () => selectAudioItem(context, state, item),
+                    onTap: () => selectAudioItem(
+                      context,
+                      state,
+                      state.itemsForArtist(artist).first,
+                    ),
                   );
                 },
               ),
             ),
-            const SectionHeader(title: '最近添加'),
-            ...recent.map(
-              (item) => MediaTile(
-                  item: item,
-                  onTap: () => selectAudioItem(context, state, item)),
-            ),
-          ],
-          const SizedBox(height: 8),
-          Text(
-            state.settings.allowOnlineEnhancement
-                ? '在线封面/歌词增强已开启，仍优先使用本地信息。'
-                : '当前完全离线运行，本地媒体体验不依赖网络。',
-            style: textTheme.bodySmall?.copyWith(
-              color: scheme.onSurfaceVariant,
-              fontWeight: FontWeight.w600,
+        ];
+
+        final recentSection = <Widget>[
+          const SectionHeader(title: '最近添加'),
+          ...recent.map(
+            (item) => MediaTile(
+              item: item,
+              onTap: () => selectAudioItem(context, state, item),
             ),
           ),
-        ],
-      ),
+        ];
+
+        return ListView(
+          padding: centeredPagePadding(constraints),
+          children: <Widget>[
+            _WelcomePanel(totalSongs: state.audioCount),
+            const SizedBox(height: 16),
+            if (!hasSongs)
+              _EmptyMusicPanel(
+                importsFiles: state.platformCapabilities.supportsFileImport,
+                onAction: state.platformCapabilities.supportsFileImport
+                    ? state.isUpdatingMediaSources || state.isScanningLibrary
+                        ? null
+                        : state.addMediaSources
+                    : () => state.selectSection(AppSection.settings),
+              )
+            else if (wide) ...[
+              metrics,
+              const SizedBox(height: 20),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Expanded(
+                    flex: 3,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        ...recommendation,
+                        const SizedBox(height: 20),
+                        ...recentSection,
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 20),
+                  Expanded(
+                    flex: 2,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        ...recentlyPlayed,
+                        const SizedBox(height: 20),
+                        ...artistsSection,
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ] else ...[
+              metrics,
+              ...recommendation,
+              const SizedBox(height: 12),
+              ...recentlyPlayed,
+              ...artistsSection,
+              ...recentSection,
+            ],
+            const SizedBox(height: 8),
+            Text(
+              state.settings.allowOnlineEnhancement
+                  ? '在线封面/歌词增强已开启，仍优先使用本地信息。'
+                  : '当前完全离线运行，本地媒体体验不依赖网络。',
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        );
+      }),
     );
   }
 }
@@ -402,6 +501,61 @@ class _HorizontalAlbum extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AlbumRow extends StatelessWidget {
+  const _AlbumRow({required this.item, required this.onTap});
+
+  final MediaItem item;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Ink(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: scheme.surface,
+          borderRadius: BorderRadius.circular(10),
+          border:
+              Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+        ),
+        child: Row(
+          children: <Widget>[
+            MediaArtwork(item: item, size: 52),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    item.album,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    item.artist,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],

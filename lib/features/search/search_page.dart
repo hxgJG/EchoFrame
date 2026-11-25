@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../core/models/media_item.dart';
+import '../../shared/widgets/content_width.dart';
 import '../../shared/widgets/media_tile.dart';
 import '../music/audio_selection.dart';
 
@@ -36,80 +37,82 @@ class _SearchPageState extends State<SearchPage> {
     final results = state.search(query);
     return Scaffold(
       appBar: AppBar(title: const Text('搜索')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-        children: <Widget>[
-          TextField(
-            controller: _controller,
-            decoration: InputDecoration(
-              hintText: '搜索歌曲、艺术家、专辑、视频或文件夹',
-              prefixIcon: const Icon(Icons.search_rounded),
-              suffixIcon: query.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: '清空',
-                      onPressed: () {
-                        _controller.clear();
-                        setState(() {});
-                      },
-                      icon: const Icon(Icons.close_rounded),
+      body: CenteredPageContent(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          children: <Widget>[
+            TextField(
+              controller: _controller,
+              decoration: InputDecoration(
+                hintText: '搜索歌曲、艺术家、专辑、视频或文件夹',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: query.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: '清空',
+                        onPressed: () {
+                          _controller.clear();
+                          setState(() {});
+                        },
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                filled: true,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+              textInputAction: TextInputAction.search,
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 16),
+            if (query.trim().isEmpty) ...<Widget>[
+              if (state.recentSearches.isNotEmpty)
+                _RecentSearches(
+                  values: state.recentSearches,
+                  onSelected: (value) {
+                    _controller.text = value;
+                    _controller.selection = TextSelection.collapsed(
+                        offset: _controller.text.length);
+                    state.recordSearch(value);
+                    setState(() {});
+                  },
+                  onRemove: state.removeRecentSearch,
+                  onClear: state.clearRecentSearches,
+                ),
+              if (state.recentSearches.isNotEmpty) const SizedBox(height: 16),
+              const _SearchEmpty(
+                icon: Icons.manage_search_rounded,
+                title: '输入关键词开始本地搜索',
+                message: '搜索只读取本机媒体索引，不需要网络。',
+              ),
+            ] else if (results.isEmpty)
+              const _SearchEmpty(
+                icon: Icons.search_off_rounded,
+                title: '没有找到匹配内容',
+                message: '可以尝试标题、艺术家、专辑或文件夹名。',
+              )
+            else
+              ...results.map(
+                (item) => MediaTile(
+                  item: item,
+                  onTap: () {
+                    state.recordSearch(query);
+                    selectAudioItem(context, state, item);
+                  },
+                  trailing: Icon(
+                    item.kind == MediaKind.audio
+                        ? Icons.music_note_rounded
+                        : Icons.movie_rounded,
+                    color: LumioTheme.mediaColor(
+                      item.kind,
+                      context,
                     ),
-              filled: true,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(8),
-                borderSide: BorderSide.none,
-              ),
-            ),
-            textInputAction: TextInputAction.search,
-            onChanged: (_) => setState(() {}),
-          ),
-          const SizedBox(height: 16),
-          if (query.trim().isEmpty) ...<Widget>[
-            if (state.recentSearches.isNotEmpty)
-              _RecentSearches(
-                values: state.recentSearches,
-                onSelected: (value) {
-                  _controller.text = value;
-                  _controller.selection =
-                      TextSelection.collapsed(offset: _controller.text.length);
-                  state.recordSearch(value);
-                  setState(() {});
-                },
-                onRemove: state.removeRecentSearch,
-                onClear: state.clearRecentSearches,
-              ),
-            if (state.recentSearches.isNotEmpty) const SizedBox(height: 16),
-            const _SearchEmpty(
-              icon: Icons.manage_search_rounded,
-              title: '输入关键词开始本地搜索',
-              message: '搜索只读取本机媒体索引，不需要网络。',
-            ),
-          ] else if (results.isEmpty)
-            const _SearchEmpty(
-              icon: Icons.search_off_rounded,
-              title: '没有找到匹配内容',
-              message: '可以尝试标题、艺术家、专辑或文件夹名。',
-            )
-          else
-            ...results.map(
-              (item) => MediaTile(
-                item: item,
-                onTap: () {
-                  state.recordSearch(query);
-                  selectAudioItem(context, state, item);
-                },
-                trailing: Icon(
-                  item.kind == MediaKind.audio
-                      ? Icons.music_note_rounded
-                      : Icons.movie_rounded,
-                  color: LumioTheme.mediaColor(
-                    item.kind,
-                    context,
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

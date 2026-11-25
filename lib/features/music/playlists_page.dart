@@ -4,6 +4,7 @@ import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../core/models/media_item.dart';
 import '../../core/models/playlist.dart';
+import '../../shared/widgets/content_width.dart';
 import '../../shared/widgets/media_tile.dart';
 import '../../shared/widgets/section_header.dart';
 import '../search/search_page.dart';
@@ -36,99 +37,102 @@ class PlaylistsPage extends StatelessWidget {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-        children: <Widget>[
-          const SectionHeader(title: '播放队列'),
-          _QueueCard(state: state, current: current),
-          const SectionHeader(title: '持久播放列表'),
-          ...state.playlists.map((playlist) {
-            final items = state.itemsForPlaylist(playlist);
-            final playlistColor = items.isEmpty
-                ? LumioTheme.audioColor(context)
-                : items.every((item) => item.kind == MediaKind.video)
-                    ? LumioTheme.videoColor(context)
-                    : items.every((item) => item.kind == MediaKind.audio)
-                        ? LumioTheme.audioColor(context)
-                        : scheme.primary;
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: ExpansionTile(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                collapsedShape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                backgroundColor: scheme.surface,
-                collapsedBackgroundColor: scheme.surface,
-                leading: Icon(
-                  Icons.playlist_play_rounded,
-                  color: playlistColor,
-                ),
-                title: Text(playlist.name, style: textTheme.titleMedium),
-                subtitle: Text(
-                  '${items.length} 项 • ${playlist.description}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: _PlaylistMenu(
-                  onPlayAll: items.isEmpty
-                      ? null
-                      : () => state.playAll(items.map((item) => item.id)),
-                  onQueueAll: items.isEmpty
-                      ? null
-                      : () {
-                          state.addManyToQueue(items.map((item) => item.id));
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('已加入队列：${items.length} 项')),
-                          );
-                        },
-                  onRename: () => _renamePlaylist(context, playlist),
-                  onClear: items.isEmpty
-                      ? null
-                      : () => _confirmClearPlaylistItems(
-                            context,
-                            playlist,
-                            items,
-                          ),
-                  onDelete: () => _confirmDeletePlaylist(context, playlist),
-                ),
-                childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                children: <Widget>[
-                  if (items.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          '还没有添加媒体，可在歌曲菜单中加入。',
-                          style: textTheme.bodyMedium?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w600,
+      body: CenteredPageContent(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+          children: <Widget>[
+            const SectionHeader(title: '播放队列'),
+            _QueueCard(state: state, current: current),
+            const SectionHeader(title: '持久播放列表'),
+            ...state.playlists.map((playlist) {
+              final items = state.itemsForPlaylist(playlist);
+              final playlistColor = items.isEmpty
+                  ? LumioTheme.audioColor(context)
+                  : items.every((item) => item.kind == MediaKind.video)
+                      ? LumioTheme.videoColor(context)
+                      : items.every((item) => item.kind == MediaKind.audio)
+                          ? LumioTheme.audioColor(context)
+                          : scheme.primary;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: ExpansionTile(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  collapsedShape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  backgroundColor: scheme.surface,
+                  collapsedBackgroundColor: scheme.surface,
+                  leading: Icon(
+                    Icons.playlist_play_rounded,
+                    color: playlistColor,
+                  ),
+                  title: Text(playlist.name, style: textTheme.titleMedium),
+                  subtitle: Text(
+                    '${items.length} 项 • ${playlist.description}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: _PlaylistMenu(
+                    onPlayAll: items.isEmpty
+                        ? null
+                        : () => state.playAll(items.map((item) => item.id)),
+                    onQueueAll: items.isEmpty
+                        ? null
+                        : () {
+                            state.addManyToQueue(items.map((item) => item.id));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                  content: Text('已加入队列：${items.length} 项')),
+                            );
+                          },
+                    onRename: () => _renamePlaylist(context, playlist),
+                    onClear: items.isEmpty
+                        ? null
+                        : () => _confirmClearPlaylistItems(
+                              context,
+                              playlist,
+                              items,
+                            ),
+                    onDelete: () => _confirmDeletePlaylist(context, playlist),
+                  ),
+                  childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                  children: <Widget>[
+                    if (items.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            '还没有添加媒体，可在歌曲菜单中加入。',
+                            style: textTheme.bodyMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
+                      )
+                    else
+                      _PlaylistReorderList(
+                        playlist: playlist,
+                        items: items,
+                        state: state,
                       ),
-                    )
-                  else
-                    _PlaylistReorderList(
-                      playlist: playlist,
-                      items: items,
-                      state: state,
-                    ),
-                ],
+                  ],
+                ),
+              );
+            }),
+            const SizedBox(height: 8),
+            Text(
+              '队列是当前播放的临时顺序，播放列表会保存在本机离线状态中。',
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
               ),
-            );
-          }),
-          const SizedBox(height: 8),
-          Text(
-            '队列是当前播放的临时顺序，播放列表会保存在本机离线状态中。',
-            style: textTheme.bodySmall?.copyWith(
-              color: scheme.onSurfaceVariant,
-              fontWeight: FontWeight.w600,
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
