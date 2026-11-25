@@ -272,11 +272,11 @@ class _SongsTabState extends State<_SongsTab> {
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 88),
             sliver: SliverGrid(
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
+              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 220,
                 crossAxisSpacing: 12,
                 mainAxisSpacing: 12,
-                childAspectRatio: 0.83,
+                mainAxisExtent: 250,
               ),
               delegate: SliverChildBuilderDelegate(
                 (context, index) {
@@ -374,14 +374,18 @@ class _SongsTabState extends State<_SongsTab> {
           SnackBar(content: Text('已将 $count 首加入 $playlistName')),
         );
       },
-      onShare: () {
-        final count = _selectedIds.length;
-        state.shareMany(_selectedIds);
-        _clearSelection();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已请求分享 $count 首媒体')),
-        );
-      },
+      onShare: state.platformCapabilities.supportsShare
+          ? () async {
+              final error = await state.shareMany(_selectedIds);
+              if (!context.mounted) return;
+              if (error == null) {
+                _clearSelection();
+              } else {
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text('分享失败：$error')));
+              }
+            }
+          : null,
       onDelete: () async {
         final ids = _selectedIds.toSet();
         final confirmed = await _confirmRemoveFromLibrary(context, ids.length);
@@ -518,7 +522,7 @@ class _BatchActionBar extends StatelessWidget {
   final VoidCallback onSelectAll;
   final VoidCallback onAddToQueue;
   final VoidCallback onAddToPlaylist;
-  final VoidCallback onShare;
+  final VoidCallback? onShare;
   final VoidCallback onDelete;
   final VoidCallback onMove;
 
@@ -563,11 +567,12 @@ class _BatchActionBar extends StatelessWidget {
             onPressed: onAddToPlaylist,
             icon: const Icon(Icons.playlist_add_rounded),
           ),
-          IconButton(
-            tooltip: '分享',
-            onPressed: onShare,
-            icon: const Icon(Icons.share_rounded),
-          ),
+          if (onShare != null)
+            IconButton(
+              tooltip: '分享',
+              onPressed: onShare,
+              icon: const Icon(Icons.share_rounded),
+            ),
           PopupMenuButton<String>(
             tooltip: '文件操作',
             icon: const Icon(Icons.drive_file_move_rounded),
@@ -608,7 +613,8 @@ class _SongMenu extends StatelessWidget {
       itemBuilder: (context) => <PopupMenuEntry<String>>[
         const PopupMenuItem(value: 'queue', child: Text('加入队列')),
         const PopupMenuItem(value: 'playlist', child: Text('加入播放列表')),
-        const PopupMenuItem(value: 'share', child: Text('分享')),
+        if (state.platformCapabilities.supportsShare)
+          const PopupMenuItem(value: 'share', child: Text('分享')),
         if (item.sourceId == 'lumio-received')
           const PopupMenuItem(value: 'exportReceived', child: Text('另存接收文件…')),
         PopupMenuItem(
@@ -632,10 +638,10 @@ class _SongMenu extends StatelessWidget {
         ),
         const PopupMenuItem(value: 'detail', child: Text('详情')),
       ],
-      onSelected: (value) {
+      onSelected: (value) async {
         switch (value) {
           case 'playlist':
-            _addToPlaylist(context);
+            await _addToPlaylist(context);
           case 'favorite':
             onFavorite();
           case 'queue':
@@ -644,26 +650,29 @@ class _SongMenu extends StatelessWidget {
               SnackBar(content: Text('已加入队列：${item.title}')),
             );
           case 'share':
-            state.share(item);
+            final error = await state.share(item);
+            if (!context.mounted || error == null) return;
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text('分享失败：$error')));
           case 'exportReceived':
-            exportReceivedMedia(context, item);
+            await exportReceivedMedia(context, item);
           case 'exportLyrics':
-            runLyricsExport(context, state, mediaId: item.id);
+            await runLyricsExport(context, state, mediaId: item.id);
           case 'edit':
-            _showMetadataDialog(context, state, item);
+            await _showMetadataDialog(context, state, item);
           case 'shuffleWeight':
-            _showShuffleWeightDialog(context, state, item);
+            await _showShuffleWeightDialog(context, state, item);
           case 'authorLyrics':
-            Navigator.of(context).push(MaterialPageRoute<void>(
+            await Navigator.of(context).push(MaterialPageRoute<void>(
                 builder: (_) => LyricAuthoringPage(state: state, item: item)));
           case 'renameFile':
-            _renameFile(context);
+            await _renameFile(context);
           case 'moveFile':
-            _moveFile(context);
+            await _moveFile(context);
           case 'deleteFile':
-            _deleteFile(context);
+            await _deleteFile(context);
           case 'detail':
-            _showMediaDetail(context);
+            await _showMediaDetail(context);
         }
       },
     );
@@ -1000,11 +1009,11 @@ class _AlbumGrid extends StatelessWidget {
     }
     return GridView.builder(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: 240,
         crossAxisSpacing: 12,
         mainAxisSpacing: 12,
-        childAspectRatio: 0.86,
+        mainAxisExtent: 250,
       ),
       itemCount: albums.length,
       itemBuilder: (context, index) {
@@ -1051,6 +1060,7 @@ class _ArtistGrid extends StatelessWidget {
             final items = state.itemsForArtist(artist);
             return SizedBox(
               width: 164,
+              height: 232,
               child: _CollectionCard(
                 title: artist,
                 subtitle: '${items.length} 首歌曲',

@@ -132,14 +132,72 @@ final class LumioPlaybackPlugin: NSObject, FlutterPlugin, FlutterTexture {
       let scale = (call.arguments as? [String: Any])?["scale"] as? NSNumber
       player.volume = Float(max(0, min(1, scale?.doubleValue ?? 1)))
       result(nil)
+    case "share":
+      guard let item = call.arguments as? [String: Any] else {
+        result(FlutterError(code: "invalidShare", message: "缺少要分享的媒体信息。", details: nil))
+        return
+      }
+      shareMedia([item], result: result)
+    case "shareMany":
+      guard let items = (call.arguments as? [String: Any])?["items"] as? [[String: Any]] else {
+        result(FlutterError(code: "invalidShare", message: "缺少要分享的媒体信息。", details: nil))
+        return
+      }
+      shareMedia(items, result: result)
     case "setEqualizerPreset", "setCrossfadeDuration", "setShuffleEnabled",
          "setRepeatMode", "setShuffleWeights", "setVideoFullscreen",
-         "adjustBrightness", "adjustVolume", "share":
-      // iOS 尚未接入均衡器、淡入淡出、系统分享与亮度调节。
+         "adjustBrightness", "adjustVolume":
+      // iOS 尚未接入均衡器、淡入淡出与亮度调节。
       result(nil)
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  private func shareMedia(_ items: [[String: Any]], result: @escaping FlutterResult) {
+    let root = LumioAppPaths.mediaDirectory.resolvingSymlinksInPath().standardizedFileURL
+    var urls: [URL] = []
+    for item in items {
+      guard let path = item["path"] as? String, path.hasPrefix("/"), !path.contains("\0") else {
+        result(FlutterError(code: "unavailableShareFile", message: "选中的媒体尚未关联本机文件。", details: nil))
+        return
+      }
+      let file = URL(fileURLWithPath: path)
+      let resolved = file.resolvingSymlinksInPath().standardizedFileURL
+      let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+      guard resolved.deletingLastPathComponent().path == root.path,
+            values?.isRegularFile == true, values?.isSymbolicLink != true,
+            FileManager.default.isReadableFile(atPath: resolved.path) else {
+        result(FlutterError(code: "unavailableShareFile", message: "选中的媒体文件无法读取，请检查后重试。", details: nil))
+        return
+      }
+      urls.append(resolved)
+    }
+    guard !urls.isEmpty else {
+      result(FlutterError(code: "invalidShare", message: "请选择要分享的媒体。", details: nil))
+      return
+    }
+    guard let presenter = LumioAppPaths.topViewController(),
+          let view = presenter.viewIfLoaded, view.window != nil,
+          !presenter.isBeingPresented, !presenter.isBeingDismissed,
+          !(presenter is UIActivityViewController), !(presenter is UIDocumentPickerViewController) else {
+      result(FlutterError(code: "shareUnavailable", message: "暂时无法打开分享面板，请稍后重试。", details: nil))
+      return
+    }
+    let sheet = UIActivityViewController(activityItems: urls, applicationActivities: nil)
+    if let popover = sheet.popoverPresentationController {
+      popover.sourceView = view
+      popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+      popover.permittedArrowDirections = []
+    }
+    sheet.completionWithItemsHandler = { _, _, _, error in
+      if let error {
+        result(FlutterError(code: "shareFailed", message: error.localizedDescription, details: nil))
+      } else {
+        result(nil)
+      }
+    }
+    presenter.present(sheet, animated: true)
   }
 
   // MARK: - 播放

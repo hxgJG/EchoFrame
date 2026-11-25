@@ -55,7 +55,7 @@ class PlatformCapabilities {
         supportsFileRename: false,
         supportsFileMove: false,
         supportsTagWrite: false,
-        supportsShare: false,
+        supportsShare: true,
         supportsVideoTexture: true,
         supportsPictureInPicture: false,
         supportsBrightnessAdjustment: false,

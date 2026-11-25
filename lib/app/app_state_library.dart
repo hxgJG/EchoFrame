@@ -2,24 +2,28 @@ part of 'app_state.dart';
 
 /// 媒体库扫描与来源管理、媒体文件操作、元数据与扫描结果合并。
 extension MediaLibraryState on LumioAppState {
-  void share(MediaItem item) {
-    _playbackRepository.share(item).catchError((Object error) {
-      _libraryStatusMessage = '分享失败：$error';
-      _saveState();
-      _notify();
-    });
+  Future<String?> share(MediaItem item) =>
+      _shareFiles(() => _playbackRepository.share(item));
+
+  Future<String?> shareMany(Iterable<String> mediaIds) async {
+    final ids = mediaIds.toList(growable: false);
+    final items = ids.map(_findItem).whereType<MediaItem>().toList();
+    if (items.isEmpty || items.length != ids.length) {
+      return '选中的媒体已发生变化，请重新选择。';
+    }
+    return _shareFiles(() => _playbackRepository.shareMany(items));
   }
 
-  void shareMany(Iterable<String> mediaIds) {
-    final items = mediaIds.map(_findItem).whereType<MediaItem>().toList();
-    if (items.isEmpty) {
-      return;
+  Future<String?> _shareFiles(Future<void> Function() openShareSheet) async {
+    if (!_platformCapabilities.supportsShare) return '当前平台暂不支持分享。';
+    try {
+      await openShareSheet();
+      return null;
+    } on PlatformException catch (error) {
+      return error.message ?? '无法分享所选媒体。';
+    } on MissingPluginException {
+      return '当前版本暂不支持分享。';
     }
-    _playbackRepository.shareMany(items).catchError((Object error) {
-      _libraryStatusMessage = '批量分享失败：$error';
-      _saveState();
-      _notify();
-    });
   }
 
   Future<MediaFileOperationResult> deleteMediaFiles(

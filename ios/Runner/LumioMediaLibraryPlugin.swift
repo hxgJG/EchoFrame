@@ -14,10 +14,16 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDe
   private let queue = DispatchQueue(label: "com.hxg.lumio.media")
   private var pendingPicker: FlutterResult?
   private weak var activePicker: UIDocumentPickerViewController?
-  private var pickerIsVideo = false
+  private var pickerPurpose: PickerPurpose?
+
+  private enum PickerPurpose {
+    case media(videosOnly: Bool)
+    case lyrics(fileExtension: String)
+    case exportLyrics(stagingDirectory: URL)
+  }
 
   private var mediaDirectory: URL {
-    let directory = LumioAppPaths.applicationSupport.appendingPathComponent("Media", isDirectory: true)
+    let directory = LumioAppPaths.mediaDirectory
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     return directory
   }
@@ -49,7 +55,11 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDe
         self.finish(result, value: self.hasImportedMedia() ? [self.sourcePayload()] : [Any]())
       }
     case "addSources", "addVideoSources":
-      presentPicker(videos: call.method == "addVideoSources", result: result)
+      presentMediaPicker(videos: call.method == "addVideoSources", result: result)
+    case "importLyrics", "importLyricsText":
+      presentLyricsPicker(fileExtension: call.method == "importLyricsText" ? "txt" : "lrc", result: result)
+    case "exportLyrics":
+      exportLyrics(arguments: call.arguments, result: result)
     case "scan":
       queue.async { [weak self] in
         guard let self else { return }
@@ -78,16 +88,7 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDe
 
   // MARK: - 导入
 
-  private func presentPicker(videos: Bool, result: @escaping FlutterResult) {
-    guard pendingPicker == nil else {
-      result(FlutterError(code: "busy", message: "已有文件选择器正在打开。", details: nil))
-      return
-    }
-    guard let presenter = topViewController(), !presenter.isBeingDismissed,
-          !presenter.isBeingPresented, presenter.viewIfLoaded?.window != nil else {
-      result(FlutterError(code: "pickerUnavailable", message: "暂时无法打开文件选择器，请返回应用后重试。", details: nil))
-      return
-    }
+  private func presentMediaPicker(videos: Bool, result: @escaping FlutterResult) {
     let picker: UIDocumentPickerViewController
     if #available(iOS 14.0, *) {
       let types: [UTType] = videos ? [.movie, .video] : [.audio, .movie, .video]
@@ -96,55 +97,195 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDe
       let types = videos ? ["public.movie", "public.video"] : ["public.audio", "public.movie", "public.video"]
       picker = UIDocumentPickerViewController(documentTypes: types, in: .open)
     }
+    picker.allowsMultipleSelection = true
+    presentPicker(picker, purpose: .media(videosOnly: videos), result: result)
+  }
+
+  private func presentLyricsPicker(fileExtension: String, result: @escaping FlutterResult) {
+    let picker: UIDocumentPickerViewController
+    if #available(iOS 14.0, *) {
+      // Some file providers report LRC as generic data. Validate the extension after selection.
+      let types: [UTType] = fileExtension == "lrc" ? [.data] : [.plainText]
+      picker = UIDocumentPickerViewController(forOpeningContentTypes: types)
+    } else {
+      let types = fileExtension == "lrc" ? ["public.data"] : ["public.plain-text"]
+      picker = UIDocumentPickerViewController(documentTypes: types, in: .open)
+    }
+    presentPicker(picker, purpose: .lyrics(fileExtension: fileExtension), result: result)
+  }
+
+  private func exportLyrics(arguments: Any?, result: @escaping FlutterResult) {
+    guard let args = arguments as? [String: Any], let name = args["fileName"] as? String,
+          !name.hasPrefix("."), !name.contains("/"), !name.contains("\\"), !name.contains("\0"),
+          name.hasSuffix(".lrc") || name.hasSuffix(".zip"),
+          let payload = args["bytes"] as? FlutterStandardTypedData,
+          !payload.data.isEmpty, payload.data.count <= 32 * 1024 * 1024 else {
+      result(["status": "failed", "message": "歌词导出内容无效或超过 32 MiB。"])
+      return
+    }
+    let staging = FileManager.default.temporaryDirectory
+      .appendingPathComponent("LumioLyrics-\(UUID().uuidString)", isDirectory: true)
+    let file = staging.appendingPathComponent(name)
+    let purpose = PickerPurpose.exportLyrics(stagingDirectory: staging)
+    queue.async {
+      do {
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        try payload.data.write(to: file, options: .atomic)
+      } catch {
+        self.removeStagedExport(purpose)
+        self.finish(result, value: ["status": "failed", "message": "无法准备歌词文件：\(error.localizedDescription)"])
+        return
+      }
+      DispatchQueue.main.async {
+        let picker: UIDocumentPickerViewController
+        if #available(iOS 14.0, *) {
+          picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+        } else {
+          picker = UIDocumentPickerViewController(url: file, in: .exportToService)
+        }
+        self.presentPicker(picker, purpose: purpose, result: result)
+      }
+    }
+  }
+
+  private func presentPicker(_ picker: UIDocumentPickerViewController, purpose: PickerPurpose,
+                             result: @escaping FlutterResult) {
+    guard pendingPicker == nil else {
+      removeStagedExport(purpose)
+      result(FlutterError(code: "busy", message: "已有文件选择器正在打开。", details: nil))
+      return
+    }
+    guard let presenter = LumioAppPaths.topViewController(), !presenter.isBeingDismissed,
+          !presenter.isBeingPresented, presenter.viewIfLoaded?.window != nil,
+          !(presenter is UIDocumentPickerViewController), !(presenter is UIActivityViewController) else {
+      removeStagedExport(purpose)
+      result(FlutterError(code: "pickerUnavailable", message: "暂时无法打开文件选择器，请返回应用后重试。", details: nil))
+      return
+    }
     pendingPicker = result
     activePicker = picker
-    pickerIsVideo = videos
+    pickerPurpose = purpose
     picker.delegate = self
-    picker.allowsMultipleSelection = true
     picker.presentationController?.delegate = self
     presenter.present(picker, animated: true)
   }
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-    guard activePicker === controller, pendingPicker != nil else { return }
-    activePicker = nil
-    guard !urls.isEmpty else {
-      completePicker(value: [Any]())
+    guard activePicker === controller, let purpose = pickerPurpose else { return }
+    guard let first = urls.first else {
+      cancelPicker()
       return
     }
-    let videosOnly = pickerIsVideo
-    queue.async {
-      do {
-        try self.importFiles(urls, videosOnly: videosOnly)
-        let source = self.sourcePayload()
-        DispatchQueue.main.async { self.completePicker(value: [source]) }
-      } catch {
-        DispatchQueue.main.async {
-          self.completePicker(value: FlutterError(
-            code: "importFailed",
-            message: "导入失败：\(error.localizedDescription)",
-            details: nil
-          ))
+    activePicker = nil
+    switch purpose {
+    case .media(let videosOnly):
+      queue.async {
+        do {
+          try self.importFiles(urls, videosOnly: videosOnly)
+          let source = self.sourcePayload()
+          DispatchQueue.main.async { self.completePicker(value: [source]) }
+        } catch {
+          DispatchQueue.main.async {
+            self.completePicker(value: FlutterError(
+              code: "importFailed", message: "导入失败：\(error.localizedDescription)", details: nil
+            ))
+          }
         }
       }
+    case .lyrics(let fileExtension):
+      let scoped = first.startAccessingSecurityScopedResource()
+      queue.async {
+        defer { if scoped { first.stopAccessingSecurityScopedResource() } }
+        let response = self.readLyrics(at: first, fileExtension: fileExtension)
+        DispatchQueue.main.async { self.completePicker(value: response) }
+      }
+    case .exportLyrics:
+      completePicker(value: ["status": "completed", "message": "歌词已保存。"])
     }
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
     guard activePicker === controller else { return }
-    completePicker(value: [Any]())
+    cancelPicker()
   }
 
   func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
     guard activePicker === presentationController.presentedViewController else { return }
-    completePicker(value: [Any]())
+    cancelPicker()
+  }
+
+  private func cancelPicker() {
+    switch pickerPurpose {
+    case .media:
+      completePicker(value: [Any]())
+    case .lyrics:
+      completePicker(value: ["status": "cancelled", "message": "已取消选择歌词文件。"])
+    case .exportLyrics:
+      completePicker(value: ["status": "cancelled", "message": "已取消导出歌词。"])
+    case nil:
+      break
+    }
   }
 
   private func completePicker(value: Any?) {
     let result = pendingPicker
+    let purpose = pickerPurpose
     activePicker = nil
     pendingPicker = nil
+    pickerPurpose = nil
+    if let purpose { removeStagedExport(purpose) }
     result?(value)
+  }
+
+  private func removeStagedExport(_ purpose: PickerPurpose) {
+    guard case .exportLyrics(let directory) = purpose else { return }
+    try? FileManager.default.removeItem(at: directory)
+  }
+
+  private func readLyrics(at url: URL, fileExtension: String) -> [String: String] {
+    guard url.pathExtension.lowercased() == fileExtension else {
+      return ["status": "failed", "message": "请选择 .\(fileExtension) 格式的歌词文件。"]
+    }
+    let limit = 2 * 1024 * 1024
+    var coordinationError: NSError?
+    var response = ["status": "failed", "message": "无法读取歌词文件。"]
+    NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { readable in
+      do {
+        let values = try readable.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else { return }
+        guard let stream = InputStream(url: readable) else { return }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        while data.count <= limit {
+          let count = stream.read(&buffer, maxLength: min(buffer.count, limit + 1 - data.count))
+          guard count >= 0 else { throw stream.streamError ?? CocoaError(.fileReadUnknown) }
+          if count == 0 { break }
+          data.append(contentsOf: buffer.prefix(count))
+        }
+        guard !data.isEmpty, data.count <= limit else {
+          response["message"] = "歌词文件为空或超过 2 MiB。"
+          return
+        }
+        let encoding: String.Encoding = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
+          ? .utf16 : .utf8
+        guard let text = String(data: data, encoding: encoding), !text.contains("\0") else {
+          response["message"] = "无法识别歌词编码，请使用 UTF-8 或带 BOM 的 UTF-16。"
+          return
+        }
+        response = [
+          "status": "completed", "fileName": url.lastPathComponent,
+          "lyricsText": text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text,
+        ]
+      } catch {
+        response["message"] = "无法读取歌词文件：\(error.localizedDescription)"
+      }
+    }
+    if let coordinationError {
+      return ["status": "failed", "message": "无法读取歌词文件：\(coordinationError.localizedDescription)"]
+    }
+    return response
   }
 
   private func importFiles(_ urls: [URL], videosOnly: Bool) throws {
@@ -398,23 +539,6 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDe
   }
 
   // MARK: - 辅助
-
-  private func topViewController() -> UIViewController? {
-    let application = UIApplication.shared
-    guard application.applicationState != .background else { return nil }
-    let keyWindow = application.connectedScenes
-      .compactMap { $0 as? UIWindowScene }
-      .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
-      .flatMap { $0.windows }
-      .first { $0.isKeyWindow }
-    // 旧版 Flutter Runner 由 AppDelegate 管理窗口，可没有活动的 UIWindowScene。
-    let window = keyWindow ?? (application.delegate?.window ?? nil)
-    var controller = window?.rootViewController
-    while let presented = controller?.presentedViewController {
-      controller = presented
-    }
-    return controller
-  }
 
   private func finish(_ result: @escaping FlutterResult, value: Any?) {
     DispatchQueue.main.async {

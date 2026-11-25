@@ -42,7 +42,7 @@ class PlatformMediaLibraryRepository implements MediaLibraryRepository {
 
   @override
   Future<LyricsExportResult> exportLyrics(LyricsExportFile file) async {
-    if (!Platform.isMacOS && !Platform.isAndroid) {
+    if (!Platform.isMacOS && !Platform.isAndroid && !Platform.isIOS) {
       return const LyricsExportResult(
           status: LyricsExportStatus.unsupported, message: '当前平台暂不支持歌词导出。');
     }

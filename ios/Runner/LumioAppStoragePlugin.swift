@@ -195,6 +195,27 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
 enum LumioAppPaths {
   static let fileManager = FileManager.default
 
+  static var mediaDirectory: URL {
+    applicationSupport.appendingPathComponent("Media", isDirectory: true)
+  }
+
+  static func topViewController() -> UIViewController? {
+    let application = UIApplication.shared
+    guard application.applicationState != .background else { return nil }
+    let keyWindow = application.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+      .flatMap { $0.windows }
+      .first { $0.isKeyWindow }
+    // 旧版 Flutter Runner 由 AppDelegate 管理窗口，可没有活动的 UIWindowScene。
+    let window = keyWindow ?? (application.delegate?.window ?? nil)
+    var controller = window?.rootViewController
+    while let presented = controller?.presentedViewController {
+      controller = presented
+    }
+    return controller
+  }
+
   static var applicationSupport: URL {
     let base = try? fileManager.url(
       for: .applicationSupportDirectory,

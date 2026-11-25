@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../core/models/media_item.dart';
+import '../../shared/widgets/content_width.dart';
 import '../../shared/widgets/media_tile.dart';
 import '../../shared/widgets/received_media_export_action.dart';
 import '../../shared/widgets/section_header.dart';
@@ -119,46 +120,49 @@ class _VideoList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final capabilities = state.platformCapabilities;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-      children: <Widget>[
-        const SectionHeader(title: '本地视频'),
-        if (state.videoCount == 0)
-          _VideoEmptyState(
-            icon: Icons.video_library_outlined,
-            title: '还没有本地视频',
-            message: capabilities.supportsFileImport
-                ? '从「文件」选择视频。忆光会保留一份应用内副本。'
-                : capabilities.supportsFolderPicker
-                    ? '选择 MP4、MOV 或 M4V 视频，也可添加视频所在的文件夹。不会复制源文件。'
-                    : '扫描本机媒体，将有权限访问的视频加入视频库。',
-            actionLabel: state.isScanningLibrary || state.isUpdatingMediaSources
-                ? '正在导入…'
-                : '添加视频',
-            onAction: state.isScanningLibrary || state.isUpdatingMediaSources
-                ? null
-                : () => _addVideos(context, state),
-          ),
-        ...state.videoItems.map(
-          (item) => MediaTile(
-            item: item,
-            onTap: () {
-              state.play(item);
-              _openNowPlaying(context, state);
-            },
-            trailing: _VideoMenu(
-              state: state,
+    return CenteredPageContent(
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: <Widget>[
+          const SectionHeader(title: '本地视频'),
+          if (state.videoCount == 0)
+            _VideoEmptyState(
+              icon: Icons.video_library_outlined,
+              title: '还没有本地视频',
+              message: capabilities.supportsFileImport
+                  ? '从「文件」选择视频。忆光会保留一份应用内副本。'
+                  : capabilities.supportsFolderPicker
+                      ? '选择 MP4、MOV 或 M4V 视频，也可添加视频所在的文件夹。不会复制源文件。'
+                      : '扫描本机媒体，将有权限访问的视频加入视频库。',
+              actionLabel:
+                  state.isScanningLibrary || state.isUpdatingMediaSources
+                      ? '正在导入…'
+                      : '添加视频',
+              onAction: state.isScanningLibrary || state.isUpdatingMediaSources
+                  ? null
+                  : () => _addVideos(context, state),
+            ),
+          ...state.videoItems.map(
+            (item) => MediaTile(
               item: item,
-              onPlay: () {
+              onTap: () {
                 state.play(item);
                 _openNowPlaying(context, state);
               },
+              trailing: _VideoMenu(
+                state: state,
+                item: item,
+                onPlay: () {
+                  state.play(item);
+                  _openNowPlaying(context, state);
+                },
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 18),
-        _PhaseNote(),
-      ],
+          const SizedBox(height: 18),
+          _PhaseNote(),
+        ],
+      ),
     );
   }
 }
@@ -223,7 +227,8 @@ class _VideoMenu extends StatelessWidget {
         if (state.platformCapabilities.supportsSubtitleEditing)
           const PopupMenuItem(value: 'subtitles', child: Text('编辑 / 制作字幕')),
         const PopupMenuItem(value: 'play', child: Text('播放')),
-        const PopupMenuItem(value: 'share', child: Text('分享')),
+        if (state.platformCapabilities.supportsShare)
+          const PopupMenuItem(value: 'share', child: Text('分享')),
         if (item.sourceId == 'lumio-received')
           const PopupMenuItem(value: 'exportReceived', child: Text('另存接收文件…')),
         const PopupMenuItem(value: 'edit', child: Text('编辑信息')),
@@ -234,26 +239,29 @@ class _VideoMenu extends StatelessWidget {
         const PopupMenuItem(value: 'deleteFile', child: Text('从媒体库移除')),
         const PopupMenuItem(value: 'detail', child: Text('详情')),
       ],
-      onSelected: (value) {
+      onSelected: (value) async {
         switch (value) {
           case 'subtitles':
-            openSubtitleWorkbench(context, state, item: item);
+            await openSubtitleWorkbench(context, state, item: item);
           case 'play':
             onPlay();
           case 'share':
-            state.share(item);
+            final error = await state.share(item);
+            if (!context.mounted || error == null) return;
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text('分享失败：$error')));
           case 'exportReceived':
-            exportReceivedMedia(context, item);
+            await exportReceivedMedia(context, item);
           case 'edit':
-            _showMetadataDialog(context, state, item);
+            await _showMetadataDialog(context, state, item);
           case 'renameFile':
-            _renameVideoFile(context, state, item);
+            await _renameVideoFile(context, state, item);
           case 'moveFile':
-            _moveVideoFile(context, state, item);
+            await _moveVideoFile(context, state, item);
           case 'deleteFile':
-            _deleteVideoFile(context, state, item);
+            await _deleteVideoFile(context, state, item);
           case 'detail':
-            _showMediaDetail(context, item);
+            await _showMediaDetail(context, item);
         }
       },
     );
@@ -507,55 +515,57 @@ class _FolderList extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-      children: state.videoFolders.map((folder) {
-        final items = state.videoItems
-            .where((item) => item.folder == folder)
-            .toList(growable: false);
-        final first = items.first;
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: ExpansionTile(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
-            ),
-            collapsedShape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
-            ),
-            backgroundColor: scheme.surface,
-            collapsedBackgroundColor: scheme.surface,
-            leading: MediaArtwork(item: first, size: 58),
-            title: Text(folder.split('/').last, style: textTheme.titleMedium),
-            subtitle: Text(
-              '$folder • ${items.length} 个视频',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: scheme.onSurfaceVariant),
-            ),
-            childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            children: items
-                .map(
-                  (item) => MediaTile(
-                    item: item,
-                    onTap: () {
-                      state.play(item);
-                      _openNowPlaying(context, state);
-                    },
-                    trailing: _VideoMenu(
-                      state: state,
+    return CenteredPageContent(
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        children: state.videoFolders.map((folder) {
+          final items = state.videoItems
+              .where((item) => item.folder == folder)
+              .toList(growable: false);
+          final first = items.first;
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: ExpansionTile(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+              collapsedShape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+              backgroundColor: scheme.surface,
+              collapsedBackgroundColor: scheme.surface,
+              leading: MediaArtwork(item: first, size: 58),
+              title: Text(folder.split('/').last, style: textTheme.titleMedium),
+              subtitle: Text(
+                '$folder • ${items.length} 个视频',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: scheme.onSurfaceVariant),
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              children: items
+                  .map(
+                    (item) => MediaTile(
                       item: item,
-                      onPlay: () {
+                      onTap: () {
                         state.play(item);
                         _openNowPlaying(context, state);
                       },
+                      trailing: _VideoMenu(
+                        state: state,
+                        item: item,
+                        onPlay: () {
+                          state.play(item);
+                          _openNowPlaying(context, state);
+                        },
+                      ),
                     ),
-                  ),
-                )
-                .toList(growable: false),
-          ),
-        );
-      }).toList(),
+                  )
+                  .toList(growable: false),
+            ),
+          );
+        }).toList(),
+      ),
     );
   }
 }
