@@ -38,6 +38,26 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
 
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
+    case "transferStorage":
+      queue.async { [weak self] in
+        guard let self else { return }
+        do {
+          let manager = FileManager.default
+          let support = try manager.url(
+            for: .applicationSupportDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true
+          )
+          let directory = support.appendingPathComponent("Lumio/device_transfer", isDirectory: true)
+          try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+          let attributes = try manager.attributesOfFileSystem(forPath: directory.path)
+          guard let available = attributes[.systemFreeSize] as? NSNumber else {
+            throw CocoaError(.fileReadUnknown)
+          }
+          self.finish(result, value: ["path": directory.path, "availableBytes": available.int64Value])
+        } catch {
+          self.finish(result, value: self.storageError(error))
+        }
+      }
     case "loadPartition":
       guard let partition = partition(from: call.arguments) else {
         result(invalidArguments("缺少存储分区。"))

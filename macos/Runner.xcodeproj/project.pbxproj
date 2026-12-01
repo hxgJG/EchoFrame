@@ -36,6 +36,7 @@
 		33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC11122044BFA00003C045 /* MainFlutterWindow.swift */; };
 		A10000112026080300000001 /* LumioMacOSPlugins.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000012026080300000001 /* LumioMacOSPlugins.swift */; };
 		A10000122026080300000002 /* SecurityScopedBookmarkStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000022026080300000002 /* SecurityScopedBookmarkStore.swift */; };
+		F7020220D1CC000000000001 /* LumioQuark.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7020220D1CC000000000002 /* LumioQuark.swift */; };
 		A10000132026080300000003 /* LumioAppStoragePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000032026080300000003 /* LumioAppStoragePlugin.swift */; };
 		A80000132026100900000003 /* LumioAppUpdatePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A80000032026100900000003 /* LumioAppUpdatePlugin.swift */; };
 		C30000132026091900000001 /* LumioMetadataRepair.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000032026091900000001 /* LumioMetadataRepair.swift */; };
@@ -111,6 +112,7 @@
 		AEBA6F08B2F0AFE72A45483D /* Pods-Runner.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.debug.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"; sourceTree = "<group>"; };
 		A10000012026080300000001 /* LumioMacOSPlugins.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumioMacOSPlugins.swift; sourceTree = "<group>"; };
 		A10000022026080300000002 /* SecurityScopedBookmarkStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecurityScopedBookmarkStore.swift; sourceTree = "<group>"; };
+		F7020220D1CC000000000002 /* LumioQuark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../ios/Runner/LumioQuark.swift; sourceTree = SOURCE_ROOT; };
 		A10000032026080300000003 /* LumioAppStoragePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumioAppStoragePlugin.swift; sourceTree = "<group>"; };
 		A80000032026100900000003 /* LumioAppUpdatePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumioAppUpdatePlugin.swift; sourceTree = "<group>"; };
 		C30000032026091900000001 /* LumioMetadataRepair.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumioMetadataRepair.swift; sourceTree = "<group>"; };
@@ -228,6 +230,7 @@
 				E60000012026092600000001 /* LumioDeviceTransferPlugin.swift */,
 				A10000022026080300000002 /* SecurityScopedBookmarkStore.swift */,
 				A10000032026080300000003 /* LumioAppStoragePlugin.swift */,
+				F7020220D1CC000000000002 /* LumioQuark.swift */,
 				A80000032026100900000003 /* LumioAppUpdatePlugin.swift */,
 				C30000032026091900000001 /* LumioMetadataRepair.swift */,
 				A10000042026080300000004 /* LumioMediaLibraryPlugin.swift */,
@@ -499,6 +502,7 @@
 				E60000112026092600000001 /* LumioDeviceTransferPlugin.swift in Sources */,
 				A10000122026080300000002 /* SecurityScopedBookmarkStore.swift in Sources */,
 				A10000132026080300000003 /* LumioAppStoragePlugin.swift in Sources */,
+				F7020220D1CC000000000001 /* LumioQuark.swift in Sources */,
 				A80000132026100900000003 /* LumioAppUpdatePlugin.swift in Sources */,
 				C30000132026091900000001 /* LumioMetadataRepair.swift in Sources */,
 				A10000142026080300000004 /* LumioMediaLibraryPlugin.swift in Sources */,

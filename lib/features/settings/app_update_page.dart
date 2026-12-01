@@ -95,7 +95,7 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
                   leading: const Icon(Icons.system_update_alt),
                   title: Text(controller.environment == null
                       ? '读取当前版本…'
-                      : '当前版本 ${controller.environment!['version']}（${controller.environment!['buildNumber']}）')),
+                      : '当前版本 ${controller.environment!['version']}')),
               const SizedBox(height: 12),
               Text(controller.message),
               const SizedBox(height: 16),
@@ -109,7 +109,7 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
                           : '检查更新'))),
               if (release != null && package != null) ...[
                 const SizedBox(height: 24),
-                Text('新版本 ${release.version}（${release.buildNumber}）',
+                Text('新版本 ${release.version}',
                     style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 8),
                 Text(

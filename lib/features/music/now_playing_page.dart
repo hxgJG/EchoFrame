@@ -10,6 +10,7 @@ import '../../core/models/lumio_settings.dart';
 import '../../core/models/media_item.dart';
 import '../../core/playback/playback_page_gesture.dart';
 import '../../platform/media_library/lyrics_import.dart';
+import '../../platform/online_music/gequbao_service.dart';
 import '../../shared/widgets/lyric_spectrum_background.dart';
 import '../../shared/widgets/lyrics_export_action.dart';
 import '../../shared/widgets/media_tile.dart';
@@ -17,6 +18,8 @@ import '../../shared/widgets/playback_mode_button.dart';
 import '../subtitle_workbench/subtitle_workbench_page.dart';
 import 'lyric_authoring_page.dart';
 import 'lyric_calibration_dialog.dart';
+
+enum _LyricsSource { local, online }
 
 class NowPlayingPage extends StatefulWidget {
   const NowPlayingPage({super.key, required this.state});
@@ -1497,9 +1500,39 @@ void _showMoreActions(BuildContext context, LumioAppState state) {
                 leading: const Icon(Icons.upload_file_rounded),
                 title: Text(item.lyrics.isEmpty ? '导入歌词' : '替换歌词'),
                 subtitle: const Text('选择单独的 LRC 歌词文件'),
-                onTap: () {
+                onTap: () async {
                   Navigator.of(context).pop();
-                  _importLyrics(pageContext, state, item);
+                  final choice = await showModalBottomSheet<_LyricsSource>(
+                    context: pageContext,
+                    showDragHandle: true,
+                    builder: (context) => SafeArea(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          ListTile(
+                            leading: const Icon(Icons.upload_file_rounded),
+                            title: const Text('从本地导入'),
+                            subtitle: const Text('选择单独的 LRC 歌词文件'),
+                            onTap: () =>
+                                Navigator.pop(context, _LyricsSource.local),
+                          ),
+                          ListTile(
+                            leading: const Icon(Icons.cloud_download_rounded),
+                            title: const Text('从网络下载'),
+                            subtitle: const Text('歌曲宝歌词，无需夸克登录'),
+                            onTap: () =>
+                                Navigator.pop(context, _LyricsSource.online),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                  if (!pageContext.mounted || choice == null) return;
+                  if (choice == _LyricsSource.local) {
+                    await _importLyrics(pageContext, state, item);
+                  } else {
+                    await _downloadLyricsFromGequbao(pageContext, state, item);
+                  }
                 },
               ),
             if (state.currentItem case final item?
@@ -1554,6 +1587,68 @@ Future<void> _importLyrics(
       ),
     ),
   );
+}
+
+Future<void> _downloadLyricsFromGequbao(
+  BuildContext context,
+  LumioAppState state,
+  MediaItem item,
+) async {
+  final service = GequbaoService();
+  try {
+    final keyword = [item.title, item.artist]
+        .where((value) => value.trim().isNotEmpty)
+        .join(' ');
+    final songs = await service.search(keyword);
+    if (!context.mounted) return;
+    if (songs.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('歌曲宝没有找到对应歌曲。')),
+      );
+      return;
+    }
+    final song = await showModalBottomSheet<GequbaoSong>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: ListView.builder(
+          shrinkWrap: true,
+          itemCount: songs.length,
+          itemBuilder: (context, index) {
+            final song = songs[index];
+            return ListTile(
+              title: Text(song.title),
+              subtitle: Text('${song.artist} · 歌曲宝编号 ${song.id}'),
+              trailing: const Icon(Icons.download_rounded),
+              onTap: () => Navigator.pop(context, song),
+            );
+          },
+        ),
+      ),
+    );
+    if (song == null || !context.mounted) return;
+    final lyrics = await service.fetchLyrics(song);
+    if (lyrics == null) throw const FormatException('歌曲宝没有提供歌词。');
+    final message = await state.saveOnlineLyrics(
+      songId: song.id,
+      title: song.title,
+      artist: song.artist,
+      lyricsText: lyrics.text,
+      mediaId: item.id,
+    );
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  } catch (error) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('网络歌词下载失败：$error')),
+      );
+    }
+  } finally {
+    service.close();
+  }
 }
 
 Future<void> _showMetadataDialog(

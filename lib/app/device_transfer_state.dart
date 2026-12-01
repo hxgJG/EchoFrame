@@ -77,7 +77,7 @@ extension DeviceTransferState on LumioAppState {
         final updated = MediaItem.fromJson({
           ...old.toJson(),
           'path': path,
-          'folder': '设备互传',
+          'folder': old.folder,
           'availability': exists ? 'available' : 'missing',
           'artworkPath': _safeReceivedName(artworkName)
               ? '${store.root.path}/received/$artworkName'
@@ -113,6 +113,105 @@ extension DeviceTransferState on LumioAppState {
       }
     }
     return null;
+  }
+
+  Future<MediaItem> importOnlineAudio({
+    required File source,
+    required String gequbaoId,
+    required String title,
+    required String artist,
+    required String extension,
+    required Duration duration,
+  }) async {
+    if (lyricLibraryBusy) throw StateError('请等待扫描或歌词保存结束，再重试入库。');
+    if (!RegExp(r'^[a-z0-9]{1,8}$').hasMatch(extension) ||
+        duration <= Duration.zero) {
+      throw const FormatException('下载的音频格式无效。');
+    }
+    final size = await source.length();
+    if (size == 0 || size > 256 * 1024 * 1024) {
+      throw const FormatException('下载的音频大小无效。');
+    }
+    final digest = (await sha256.bind(source.openRead()).single).toString();
+    final store = await const PlatformTransferStorage().open();
+    if (await const PlatformTransferStorage().availableSpace() < size) {
+      throw StateError('设备剩余空间不足。');
+    }
+    final random = Random.secure();
+    final localId = List.generate(
+            16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'))
+        .join();
+    final relativePath = '$localId.$extension';
+    final target = File('${store.root.path}/received/$relativePath');
+    try {
+      await source.copy(target.path);
+      if (lyricLibraryBusy) throw StateError('音乐库正在更新，请重试。');
+      for (final item in _receivedMedia.values) {
+        if (_receivedDigests[item.id] == digest && transferVisible(item)) {
+          await target.delete();
+          return item;
+        }
+      }
+    } catch (_) {
+      await _removeOnlineAudio(target);
+      rethrow;
+    }
+    final downloaded = MediaItem(
+      id: 'transfer-$localId',
+      kind: MediaKind.audio,
+      title: title.trim().isEmpty ? '在线歌曲' : title.trim(),
+      artist: artist.trim().isEmpty ? '未知艺术家' : artist.trim(),
+      album: '歌曲宝',
+      duration: duration,
+      path: target.path,
+      folder: '在线下载',
+      addedAt: DateTime.now(),
+      accentColor: const Color(0xff276d60),
+      fileSizeBytes: size,
+      formatLabel: extension.toUpperCase(),
+      sourceId: 'lumio-received',
+      relativePath: relativePath,
+      gequbaoId: gequbaoId,
+    );
+    final lyricIndex = _lyricLibrary.indexWhere((entry) =>
+        entry.active && entry.source == _onlineLyricSource(gequbaoId));
+    final lyric = lyricIndex < 0 ? null : _lyricLibrary[lyricIndex];
+    final item = lyric?.apply(downloaded) ?? downloaded;
+    final boundLyric = lyric?.copyWith(handled: {
+      ...lyric.handled,
+      item.path: lyricStateSignature(item),
+    });
+    if (boundLyric != null) {
+      _lyricLibrary = [..._lyricLibrary]..[lyricIndex] = boundLyric;
+    }
+    _receivedMedia[item.id] = item;
+    _receivedDigests[item.id] = digest;
+    _audioItems = [..._audioItems, item];
+    _lyricFingerprints[item.path] = 'sha256:$digest';
+    try {
+      await _saveAuthoringLibrary();
+    } catch (_) {
+      _receivedMedia.remove(item.id);
+      _receivedDigests.remove(item.id);
+      if (boundLyric != null) {
+        final index = _lyricLibrary.indexOf(boundLyric);
+        if (index >= 0) _lyricLibrary = [..._lyricLibrary]..[index] = lyric!;
+      }
+      _lyricFingerprints.remove(item.path);
+      _audioItems = _audioItems.where((e) => e.id != item.id).toList();
+      await _removeOnlineAudio(target);
+      rethrow;
+    }
+    _notifyTransferLibrary();
+    return item;
+  }
+
+  Future<void> _removeOnlineAudio(File file) async {
+    try {
+      await file.delete();
+    } on FileSystemException {
+      // Preserve the original import error.
+    }
   }
 
   Future<void> mergeTransferMetadata(MediaItem item, TransferResource resource,

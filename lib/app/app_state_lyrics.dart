@@ -357,6 +357,47 @@ extension LyricsState on LumioAppState {
     );
   }
 
+  Future<LyricsImportResult> importOnlineLyrics({
+    required String mediaId,
+    required String lyricsText,
+  }) async {
+    final current = _findItem(mediaId);
+    if (current == null || current.kind != MediaKind.audio) {
+      return const LyricsImportResult(
+        status: LyricsImportStatus.failed,
+        message: '只能为媒体库中的音乐替换歌词。',
+      );
+    }
+    final lyrics = parseLrc(lyricsText);
+    if (lyrics.isEmpty) {
+      return const LyricsImportResult(
+        status: LyricsImportStatus.failed,
+        message: '网络页面没有可用的带时间标签歌词。',
+      );
+    }
+    final latest = _findItem(mediaId);
+    if (latest == null) {
+      return const LyricsImportResult(
+        status: LyricsImportStatus.failed,
+        message: '歌曲已移除，未应用歌词。',
+      );
+    }
+    if (_lyricCalibration?.mediaId == mediaId) _lyricCalibration = null;
+    _replaceItem(latest.copyWith(
+      lyrics: lyrics,
+      lyricTiming: const LyricTiming(),
+      hasCustomLyrics: true,
+    ));
+    _playbackView = PlaybackView.lyrics;
+    await _saveAuthoringLibrary();
+    _notify();
+    return LyricsImportResult(
+      status: LyricsImportStatus.completed,
+      message: '已为《${latest.title}》替换 ${lyrics.length} 行歌词，已重置本曲校准。',
+      lyricsText: lyricsText,
+    );
+  }
+
   void removeLyrics(String mediaId) {
     if (_lyricCalibration?.mediaId == mediaId) _lyricCalibration = null;
     final current = _findItem(mediaId);

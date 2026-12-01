@@ -126,6 +126,7 @@ class MediaItem {
     this.artworkPath,
     this.sourceId,
     this.relativePath,
+    this.gequbaoId,
     this.availability = 'available',
     this.backupIdentity = const {},
   });
@@ -187,6 +188,7 @@ class MediaItem {
       artworkPath: _nullableString(json['artworkPath']),
       sourceId: _nullableString(json['sourceId']),
       relativePath: _nullableString(json['relativePath']),
+      gequbaoId: _nullableString(json['gequbaoId']),
       availability: json['availability']?.toString() ?? 'available',
     );
   }
@@ -219,6 +221,7 @@ class MediaItem {
   final String? artworkPath;
   final String? sourceId;
   final String? relativePath;
+  final String? gequbaoId;
   final String availability;
   final Map<String, Object?> backupIdentity;
 
@@ -268,6 +271,7 @@ class MediaItem {
     String? artworkPath,
     String? sourceId,
     String? relativePath,
+    String? gequbaoId,
     String? availability,
     Map<String, Object?>? backupIdentity,
   }) {
@@ -307,6 +311,7 @@ class MediaItem {
       artworkPath: artworkPath ?? this.artworkPath,
       sourceId: sourceId ?? this.sourceId,
       relativePath: relativePath ?? this.relativePath,
+      gequbaoId: gequbaoId ?? this.gequbaoId,
       availability: availability ?? this.availability,
       backupIdentity: backupIdentity ?? this.backupIdentity,
     );
@@ -342,6 +347,7 @@ class MediaItem {
       'artworkPath': artworkPath,
       'sourceId': sourceId,
       'relativePath': relativePath,
+      if (gequbaoId != null) 'gequbaoId': gequbaoId,
       'availability': availability,
       if (backupIdentity.isNotEmpty) 'backupIdentity': backupIdentity,
     };

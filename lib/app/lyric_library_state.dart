@@ -187,6 +187,65 @@ extension LyricLibraryState on LumioAppState {
     });
   }
 
+  String _onlineLyricSource(String songId) => '歌曲宝 · $songId';
+
+  Future<String> saveOnlineLyrics({
+    required String songId,
+    required String title,
+    required String artist,
+    required String lyricsText,
+    String? mediaId,
+  }) {
+    final lines = parseLrc(lyricsText);
+    if (lines.isEmpty) throw const FormatException('歌曲宝没有提供带时间标签的歌词。');
+    final source = _onlineLyricSource(songId);
+    final entry = LyricLibraryEntry.fromJson({
+      'title': title,
+      'artist': artist,
+      'album': '',
+      'fileName': '',
+      'durationMs': 0,
+      'fileSize': 0,
+      'offsetMs': 0,
+      'lyrics': lines.map((line) => line.toJson()).toList(),
+    }).copyWith(source: source, overwrite: false, syncMetadata: false);
+    return _mutateLyricLibrary(() {
+      final index = _lyricLibrary.indexWhere((item) => item.source == source);
+      var saved = index < 0 ? entry : _lyricLibrary[index];
+      if (saved.contentSignature != entry.contentSignature) {
+        saved = saved.copyWith(lyrics: lines, handled: const {});
+      }
+      final matches = _audioItems
+          .where((item) => item.gequbaoId == songId && transferVisible(item))
+          .toList();
+      final target = mediaId == null
+          ? (matches.length == 1 && matches.single.lyrics.isEmpty
+              ? matches.single
+              : null)
+          : _findItem(mediaId);
+      if (mediaId != null &&
+          (target == null || target.kind != MediaKind.audio)) {
+        throw StateError('歌曲已移除，未应用歌词。');
+      }
+      if (target != null) {
+        _applyLibraryLyrics(saved, target);
+        saved = saved.copyWith(handled: {
+          ...saved.handled,
+          target.path: lyricStateSignature(_findItem(target.id)!),
+        });
+      }
+      _lyricLibrary = [..._lyricLibrary];
+      if (index < 0) {
+        _lyricLibrary.add(saved);
+      } else {
+        _lyricLibrary[index] = saved;
+      }
+      return target == null
+          ? '歌词已保存到歌词库：$title'
+          : '已为《${target.title}》应用 ${lines.length} 行歌词。';
+    });
+  }
+
   Future<String> associateLyricEntry(String entryId, String mediaId,
           {required bool overwrite}) =>
       _mutateLyricLibrary(() {
