@@ -108,15 +108,29 @@ class _SearchPageState extends State<SearchPage> {
       final handedOff = await quark.openInstalledApp(share);
       if (handedOff) {
         if (!context.mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('已打开夸克客户端。登录或下载完成后，可返回使用应用内下载。'),
-            action: SnackBarAction(
-              label: '应用内下载',
-              onPressed: () => _downloadOnlineSong(song, share),
+        final useInAppDownload = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('已打开夸克客户端'),
+            content: const Text(
+              '当前下载任务已交给夸克处理，只会出现在夸克的下载列表，不会自动进入 Lumio 音乐库。\n\n'
+              '如果希望歌曲显示在 Lumio 首页，请返回后选择“应用内下载”，在 Lumio 内完成登录和下载。',
             ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('继续使用夸克'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('应用内下载'),
+              ),
+            ],
           ),
         );
+        if (useInAppDownload == true && context.mounted) {
+          await _downloadOnlineSong(song, share);
+        }
         return;
       }
       await _downloadOnlineSong(song, share);
