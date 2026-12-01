@@ -67,6 +67,20 @@ flutter run -d <device-id>
 
 **已知环境问题**：在当前 OHOS 分支 Flutter 上，未设置 `HOS_SDK_HOME` 时 `flutter pub get` 会在依赖解析完成后以退出码 1 结束，并输出 `No Hmos SDK found`。这不影响已解析的依赖；设置 `HOS_SDK_HOME` 后即可消除，或对后续命令统一追加 `--no-pub`。
 
+### 本地覆盖安装与产物清理
+
+使用以下命令构建并覆盖安装到指定设备。安装成功后才清理本仓库的旧安装包。
+
+```bash
+dart run tool/install_local.dart android-debug <ADB_SERIAL>
+dart run tool/install_local.dart android-release <ADB_SERIAL>
+dart run tool/install_local.dart ios-simulator <SIMULATOR_UDID>
+```
+
+- Android 清理对应构建模式的 Gradle APK 副本，保留本次安装包。同版本正式发布目录已有字节完全相同的 APK 时，只保留发布目录中的一份。Release 安装成功后还会清理 `build/releases/v<版本>-<构建号>/` 中构建号较旧的本地 APK。需要保留本地历史 APK 时，可以先移出该目录。
+- iOS 模拟器清理 Xcode 的模拟器构建副本，保留本次安装用的应用包。设备采用覆盖安装，应用数据随原应用保留。
+- `flutter run` 和手动安装不经过此脚本。安装失败时脚本跳过清理，构建步骤仍会按 Flutter 默认行为更新当前构建输出。
+
 ### Android Release 签名
 
 Release 构建必须使用仓库外的正式签名，缺配置会直接构建失败（不允许回退 debug 签名）：
@@ -128,6 +142,7 @@ CI 定义在 [.github/workflows/ci.yml](.github/workflows/ci.yml)：格式检查
 | 文档 | 内容 |
 |---|---|
 | [docs/Lumio_PRD_v0.5.md](docs/Lumio_PRD_v0.5.md) | 需求基线 |
+| [docs/AGENT_REQUIREMENTS.md](docs/AGENT_REQUIREMENTS.md) | Agent 产品需求、工具权限、数据边界与分阶段计划 |
 | [docs/TECHNICAL_PLAN.md](docs/TECHNICAL_PLAN.md) | 总体技术方案与阶段规划 |
 | [docs/FEATURE_STATUS.md](docs/FEATURE_STATUS.md) | 功能状态矩阵、决策与遗留问题 |
 | [docs/MACOS_TECHNICAL_PLAN.md](docs/MACOS_TECHNICAL_PLAN.md) | macOS 端方案与验收口径 |

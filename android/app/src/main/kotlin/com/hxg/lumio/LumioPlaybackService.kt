@@ -47,6 +47,12 @@ class LumioPlaybackService : MediaSessionService() {
         }
     }
     private val playerListener = object : Player.Listener {
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED && crossfadeActive) {
+                cancelCrossfade()
+            }
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             // MediaSession 传递异常时可能丢失 cause；在播放器所在服务保留原始栈。
             playbackFailureDetails = "${error.errorCodeName}: ${error.message}\n" +

@@ -10,6 +10,13 @@ extension SettingsState on LumioAppState {
     _notify();
   }
 
+  void setHomeMode(HomeMode mode) {
+    if (_settings.homeMode == mode) return;
+    _settings = _settings.copyWith(homeMode: mode);
+    _saveState();
+    _notify();
+  }
+
   void setMusicSort(MusicSort sort) {
     if (_musicSort == sort) {
       return;

@@ -23,6 +23,14 @@ class NowPlayingPage extends StatefulWidget {
 
   static const routeName = '/now-playing';
 
+  static Route<void> route(LumioAppState state) => MaterialPageRoute<void>(
+        settings: const RouteSettings(name: routeName),
+        builder: (_) => ListenableBuilder(
+          listenable: state,
+          builder: (context, _) => NowPlayingPage(state: state),
+        ),
+      );
+
   final LumioAppState state;
 
   @override

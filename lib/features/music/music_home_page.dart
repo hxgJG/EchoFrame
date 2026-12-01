@@ -7,6 +7,7 @@ import '../../shared/widgets/content_width.dart';
 import '../../shared/widgets/media_tile.dart';
 import '../../shared/widgets/metric_card.dart';
 import '../../shared/widgets/section_header.dart';
+import '../assistant/home_mode_button.dart';
 import '../search/search_page.dart';
 import 'audio_selection.dart';
 
@@ -20,9 +21,6 @@ class MusicHomePage extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final audioColor = LumioTheme.audioColor(context);
     final textTheme = Theme.of(context).textTheme;
-    final recent = state.recentlyAdded;
-    final mostPlayed = state.mostPlayed;
-    final hasSongs = recent.isNotEmpty;
 
     return Scaffold(
       appBar: AppBar(
@@ -40,10 +38,11 @@ class MusicHomePage extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 10),
-            const Text('忆光'),
+            const Flexible(child: Text('忆光', overflow: TextOverflow.ellipsis)),
           ],
         ),
         actions: <Widget>[
+          HomeModeButton(state: state),
           IconButton(
             tooltip: '搜索',
             onPressed: () => _openSearch(context, state),
@@ -57,6 +56,41 @@ class MusicHomePage extends StatelessWidget {
         ],
       ),
       body: LayoutBuilder(builder: (context, constraints) {
+        ListView buildPage(List<Widget> sections) => ListView(
+              padding: centeredPagePadding(constraints),
+              children: <Widget>[
+                _WelcomePanel(totalSongs: state.audioCount),
+                const SizedBox(height: 16),
+                ...sections,
+                const SizedBox(height: 8),
+                Text(
+                  state.settings.allowOnlineEnhancement
+                      ? '在线封面/歌词增强已开启，仍优先使用本地信息。'
+                      : '当前完全离线运行，本地媒体体验不依赖网络。',
+                  style: textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            );
+
+        final recent = state.recentlyAdded;
+        if (recent.isEmpty) {
+          final importsFiles = state.platformCapabilities.supportsFileImport;
+          return buildPage([
+            _EmptyMusicPanel(
+              importsFiles: importsFiles,
+              onAction: importsFiles
+                  ? state.isUpdatingMediaSources || state.isScanningLibrary
+                      ? null
+                      : state.addMediaSources
+                  : () => state.selectSection(AppSection.settings),
+            ),
+          ]);
+        }
+
+        final mostPlayed = state.mostPlayed;
         final wide = isWideLayout(constraints.maxWidth);
         final metrics = GridView(
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -213,71 +247,46 @@ class MusicHomePage extends StatelessWidget {
           ),
         ];
 
-        return ListView(
-          padding: centeredPagePadding(constraints),
-          children: <Widget>[
-            _WelcomePanel(totalSongs: state.audioCount),
-            const SizedBox(height: 16),
-            if (!hasSongs)
-              _EmptyMusicPanel(
-                importsFiles: state.platformCapabilities.supportsFileImport,
-                onAction: state.platformCapabilities.supportsFileImport
-                    ? state.isUpdatingMediaSources || state.isScanningLibrary
-                        ? null
-                        : state.addMediaSources
-                    : () => state.selectSection(AppSection.settings),
-              )
-            else if (wide) ...[
-              metrics,
-              const SizedBox(height: 20),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Expanded(
-                    flex: 3,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        ...recommendation,
-                        const SizedBox(height: 20),
-                        ...recentSection,
-                      ],
-                    ),
+        return buildPage([
+          metrics,
+          if (wide) ...[
+            const SizedBox(height: 20),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Expanded(
+                  flex: 3,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      ...recommendation,
+                      const SizedBox(height: 20),
+                      ...recentSection,
+                    ],
                   ),
-                  const SizedBox(width: 20),
-                  Expanded(
-                    flex: 2,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        ...recentlyPlayed,
-                        const SizedBox(height: 20),
-                        ...artistsSection,
-                      ],
-                    ),
+                ),
+                const SizedBox(width: 20),
+                Expanded(
+                  flex: 2,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      ...recentlyPlayed,
+                      const SizedBox(height: 20),
+                      ...artistsSection,
+                    ],
                   ),
-                ],
-              ),
-            ] else ...[
-              metrics,
-              ...recommendation,
-              const SizedBox(height: 12),
-              ...recentlyPlayed,
-              ...artistsSection,
-              ...recentSection,
-            ],
-            const SizedBox(height: 8),
-            Text(
-              state.settings.allowOnlineEnhancement
-                  ? '在线封面/歌词增强已开启，仍优先使用本地信息。'
-                  : '当前完全离线运行，本地媒体体验不依赖网络。',
-              style: textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-                fontWeight: FontWeight.w600,
-              ),
+                ),
+              ],
             ),
+          ] else ...[
+            ...recommendation,
+            const SizedBox(height: 12),
+            ...recentlyPlayed,
+            ...artistsSection,
+            ...recentSection,
           ],
-        );
+        ]);
       }),
     );
   }

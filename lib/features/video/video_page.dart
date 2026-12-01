@@ -7,6 +7,7 @@ import '../../shared/widgets/content_width.dart';
 import '../../shared/widgets/media_tile.dart';
 import '../../shared/widgets/received_media_export_action.dart';
 import '../../shared/widgets/section_header.dart';
+import '../assistant/assistant_page.dart';
 import '../music/now_playing_page.dart';
 import '../search/search_page.dart';
 import '../subtitle_workbench/subtitle_workbench_page.dart';
@@ -65,6 +66,11 @@ class _VideoPageState extends State<VideoPage>
             tooltip: '搜索',
             onPressed: () => _openSearch(context, state),
             icon: const Icon(Icons.search_rounded),
+          ),
+          IconButton(
+            tooltip: '忆光助手',
+            onPressed: () => openAssistant(context, state),
+            icon: const Icon(Icons.auto_awesome_outlined),
           ),
           IconButton(
             tooltip: '随机播放视频',

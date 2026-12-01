@@ -45,6 +45,23 @@ void main() {
     );
   });
 
+  test('keeps explicit queue entries in order, including repeated media', () {
+    final payload = media3QueuePayload(
+      current: second,
+      queue: [first, second, first],
+      position: const Duration(seconds: 12),
+      prioritizeQueue: true,
+    );
+
+    expect(payload['currentIndex'], 0);
+    expect(payload['positionMs'], 12000);
+    expect(
+      (payload['items'] as List<Object?>)
+          .map((item) => (item as Map<String, Object?>)['mediaId']),
+      ['audio-2', 'audio-1', 'audio-2', 'audio-1'],
+    );
+  });
+
   test('adds the current item when it is absent from the queue', () {
     final payload = media3QueuePayload(
       current: second,

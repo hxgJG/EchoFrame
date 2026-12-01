@@ -122,6 +122,8 @@ class MainActivity : FlutterActivity() {
     private var currentPlaybackAlbum: String = ""
     private var currentPlaybackKind: String = ""
     private var playbackShuffleEnabled = false
+    private var playbackPrioritizeQueue = false
+    private var playbackRepeatMode = Player.REPEAT_MODE_OFF
     private var playbackCatalog: List<Media3MediaItem> = emptyList()
     private var isInPipMode = false
     private var playbackSpeed: Float = 1.0f
@@ -165,10 +167,11 @@ class MainActivity : FlutterActivity() {
             if (mediaId.isBlank()) {
                 return
             }
-            val restarted = mediaId == currentPlaybackMediaId && playbackShuffleEnabled &&
-                mediaController?.repeatMode != Player.REPEAT_MODE_ONE &&
-                reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
-                playbackCatalog.any { (it.mediaMetadata.extras?.getInt("shuffleWeight", 1) ?: 1) > 1 }
+            val restarted = mediaId == currentPlaybackMediaId &&
+                (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) &&
+                (playbackPrioritizeQueue || (playbackShuffleEnabled &&
+                    playbackCatalog.any { (it.mediaMetadata.extras?.getInt("shuffleWeight", 1) ?: 1) > 1 }))
             completionEventSent = false
             currentPlaybackMediaId = mediaId
             currentPlaybackKind = mediaItem?.mediaMetadata?.extras
@@ -280,6 +283,7 @@ class MainActivity : FlutterActivity() {
         playbackChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "play" -> playMedia(call.arguments, result)
+                "updateQueue" -> updatePlaybackQueue(call.arguments, result)
                 "openMediaPermissions" -> {
                     try {
                         startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -368,6 +372,7 @@ class MainActivity : FlutterActivity() {
         mediaController?.removeListener(mediaControllerListener)
         mediaController = controller
         playbackShuffleEnabled = controller.shuffleModeEnabled
+        playbackRepeatMode = controller.repeatMode
         playbackCatalog = (0 until controller.mediaItemCount)
             .map(controller::getMediaItemAt).distinctBy { it.mediaId }
         controller.addListener(mediaControllerListener)
@@ -1302,6 +1307,84 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun media3Items(arguments: Any?): List<Media3MediaItem> {
+        val values = arguments as? Map<*, *> ?: emptyMap<String, Any?>()
+        val rawItems = values["items"] as? List<*> ?: emptyList<Any?>()
+        return rawItems.mapNotNull { raw ->
+            val item = raw as? Map<*, *> ?: return@mapNotNull null
+            val path = item["path"]?.toString().orEmpty()
+            val mediaId = item["mediaId"]?.toString().orEmpty()
+            if (path.isBlank() || mediaId.isBlank()) return@mapNotNull null
+            val kind = item["kind"]?.toString().orEmpty()
+            val extras = Bundle().apply {
+                putString("kind", kind)
+                putInt(
+                    "shuffleWeight",
+                    if (kind == "audio") {
+                        ((item["shuffleWeight"] as? Number)?.toInt() ?: 1).coerceIn(1, 10)
+                    } else {
+                        1
+                    },
+                )
+            }
+            Media3MediaItem.Builder()
+                .setMediaId(mediaId)
+                .setUri(
+                    if (Uri.parse(path).scheme == "content") Uri.parse(path)
+                    else scannedMediaId(mediaId, kind)?.let { id ->
+                        val base = if (kind == "video") {
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        } else {
+                            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                        }
+                        Uri.withAppendedPath(base, id.toString())
+                    } ?: mediaUri(path),
+                )
+                .setMediaMetadata(
+                    Media3MediaMetadata.Builder()
+                        .setTitle(item["title"]?.toString().orEmpty().ifBlank { "忆光" })
+                        .setArtist(item["artist"]?.toString().orEmpty().ifBlank { "本地媒体" })
+                        .setAlbumTitle(item["album"]?.toString().orEmpty())
+                        .setExtras(extras)
+                        .build(),
+                )
+                .build()
+        }
+    }
+
+    private fun updatePlaybackQueue(arguments: Any?, result: MethodChannel.Result) {
+        val values = arguments as? Map<*, *> ?: emptyMap<String, Any?>()
+        val mediaItems = media3Items(values)
+        if (mediaItems.isEmpty()) {
+            result.error("invalidQueue", "Media3 queue is empty.", null)
+            return
+        }
+        val currentIndex = ((values["currentIndex"] as? Number)?.toInt()
+            ?: values["currentIndex"]?.toString()?.toIntOrNull()
+            ?: 0).coerceIn(0, mediaItems.lastIndex)
+        withMediaController(result, "queueUpdateFailed") { controller ->
+            if (controller.currentMediaItem?.mediaId == mediaItems[currentIndex].mediaId) {
+                playbackCatalog = mediaItems
+                playbackPrioritizeQueue = values["prioritizeQueue"] == true
+                val items = weightedPlaybackItems()
+                val targetIndex = items.indexOfFirst { it.mediaId == mediaItems[currentIndex].mediaId }
+                val playingIndex = controller.currentMediaItemIndex
+                // Edit around the active MediaSource so its decoder and position are retained.
+                val upcoming = items.drop(targetIndex + 1)
+                val existing = (playingIndex + 1 until controller.mediaItemCount)
+                    .map(controller::getMediaItemAt)
+                if (existing.map { it.mediaId } != upcoming.map { it.mediaId }) {
+                    controller.replaceMediaItems(playingIndex + 1, controller.mediaItemCount, upcoming)
+                }
+                if (!playbackPrioritizeQueue) {
+                    controller.replaceMediaItems(0, playingIndex, items.take(targetIndex))
+                }
+                applyPlaybackOrder(controller)
+            }
+            null
+        }
+    }
+
     private fun playMedia(arguments: Any?, result: MethodChannel.Result, requestAccess: Boolean = true) {
         val values = arguments as? Map<*, *> ?: emptyMap<String, Any?>()
         val rawItems = values["items"] as? List<*> ?: emptyList<Any?>()
@@ -1329,39 +1412,7 @@ class MainActivity : FlutterActivity() {
                 return
             }
         }
-        val mediaItems = rawItems.mapNotNull { raw ->
-            val item = raw as? Map<*, *> ?: return@mapNotNull null
-            val path = item["path"]?.toString().orEmpty()
-            val mediaId = item["mediaId"]?.toString().orEmpty()
-            if (path.isBlank() || mediaId.isBlank()) {
-                return@mapNotNull null
-            }
-            val kind = item["kind"]?.toString().orEmpty()
-            val extras = Bundle().apply {
-                putString("kind", kind)
-                putInt("shuffleWeight", if (kind == "audio")
-                    ((item["shuffleWeight"] as? Number)?.toInt() ?: 1).coerceIn(1, 10) else 1)
-            }
-            Media3MediaItem.Builder()
-                .setMediaId(mediaId)
-                .setUri(if (Uri.parse(path).scheme == "content") Uri.parse(path)
-                    else scannedMediaId(mediaId, kind)?.let { id ->
-                        val base = if (kind == "video") MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                            else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-                        Uri.withAppendedPath(base, id.toString())
-                    } ?: mediaUri(path))
-                .setMediaMetadata(
-                    Media3MediaMetadata.Builder()
-                        .setTitle(item["title"]?.toString().orEmpty().ifBlank { "忆光" })
-                        .setArtist(
-                            item["artist"]?.toString().orEmpty().ifBlank { "本地媒体" },
-                        )
-                        .setAlbumTitle(item["album"]?.toString().orEmpty())
-                        .setExtras(extras)
-                        .build(),
-                )
-                .build()
-        }
+        val mediaItems = media3Items(values)
         val currentIndex = ((values["currentIndex"] as? Number)?.toInt()
             ?: values["currentIndex"]?.toString()?.toIntOrNull()
             ?: 0).coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0))
@@ -1390,6 +1441,8 @@ class MainActivity : FlutterActivity() {
                 null
             }
             playbackCatalog = mediaItems
+            playbackPrioritizeQueue = values["prioritizeQueue"] == true
+            applyPlaybackOrder(controller)
             val weightedItems = weightedPlaybackItems()
             val weightedCurrentIndex = weightedItems.indexOfFirst { it.mediaId == current.mediaId }
             check(weightedCurrentIndex >= 0) { "播放队列中没有当前媒体。" }
@@ -1486,15 +1539,25 @@ class MainActivity : FlutterActivity() {
         val values = arguments as? Map<*, *> ?: emptyMap<String, Any?>()
         withMediaController(result, "shuffleFailed") { controller ->
             playbackShuffleEnabled = values["enabled"] == true
-            controller.shuffleModeEnabled = playbackShuffleEnabled
+            applyPlaybackOrder(controller)
             rebuildWeightedQueue(controller)
             null
         }
     }
 
+    private fun applyPlaybackOrder(controller: MediaController) {
+        controller.shuffleModeEnabled = playbackShuffleEnabled && !playbackPrioritizeQueue
+        // Dart consumes the remaining explicit queue (including other media kinds) at timeline end.
+        controller.repeatMode = if (playbackPrioritizeQueue && playbackRepeatMode == Player.REPEAT_MODE_ALL) {
+            Player.REPEAT_MODE_OFF
+        } else {
+            playbackRepeatMode
+        }
+    }
+
     private fun weightedPlaybackItems(): List<Media3MediaItem> {
         // 普通播放、视频以及默认权重直接沿用原队列，权重只作用于自定义随机音乐。
-        if (!playbackShuffleEnabled || playbackCatalog.none {
+        if (playbackPrioritizeQueue || !playbackShuffleEnabled || playbackCatalog.none {
                 it.mediaMetadata.extras?.getString("kind") == "audio" &&
                     (it.mediaMetadata.extras?.getInt("shuffleWeight", 1) ?: 1) > 1
             }) return playbackCatalog
@@ -1506,7 +1569,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun rebuildWeightedQueue(controller: MediaController) {
-        if (controller.mediaItemCount == 0 || playbackCatalog.isEmpty()) return
+        if (playbackPrioritizeQueue || controller.mediaItemCount == 0 || playbackCatalog.isEmpty()) return
         val items = weightedPlaybackItems()
         val oldIds = (0 until controller.mediaItemCount).map { controller.getMediaItemAt(it).mediaId }
         if (oldIds == items.map { it.mediaId }) return
@@ -1545,7 +1608,8 @@ class MainActivity : FlutterActivity() {
             else -> Player.REPEAT_MODE_OFF
         }
         withMediaController(result, "repeatFailed") { controller ->
-            controller.repeatMode = repeatMode
+            playbackRepeatMode = repeatMode
+            applyPlaybackOrder(controller)
             null
         }
     }

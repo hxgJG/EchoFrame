@@ -4,15 +4,17 @@ Map<String, Object?> media3QueuePayload({
   required MediaItem current,
   required List<MediaItem> queue,
   required Duration position,
+  bool prioritizeQueue = false,
 }) {
-  final items = <MediaItem>[];
+  final items = <MediaItem>[if (prioritizeQueue) current];
   final seenIds = <String>{};
   for (final item in queue) {
-    if (item.id.isNotEmpty && seenIds.add(item.id)) {
+    if (item.id.isNotEmpty && (prioritizeQueue || seenIds.add(item.id))) {
       items.add(item);
     }
   }
-  var currentIndex = items.indexWhere((item) => item.id == current.id);
+  var currentIndex =
+      prioritizeQueue ? 0 : items.indexWhere((item) => item.id == current.id);
   if (currentIndex < 0) {
     items.insert(0, current);
     currentIndex = 0;

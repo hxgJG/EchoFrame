@@ -11,6 +11,8 @@ extension MediaQueryState on LumioAppState {
   List<MediaItem> itemsForAudioFolder(String folder) =>
       _audioIndex.byFolder[folder] ?? const <MediaItem>[];
 
+  MediaItem? mediaForId(String id) => _findItem(id);
+
   List<MediaItem> itemsForPlaylist(Playlist playlist) {
     final index = _mediaById;
     return playlist.mediaIds

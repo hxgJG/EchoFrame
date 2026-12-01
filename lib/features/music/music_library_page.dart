@@ -8,6 +8,7 @@ import '../../shared/widgets/lyrics_export_action.dart';
 import '../../shared/widgets/media_tile.dart';
 import '../../shared/widgets/received_media_export_action.dart';
 import '../../shared/widgets/section_header.dart';
+import '../assistant/assistant_page.dart';
 import '../search/search_page.dart';
 import 'audio_selection.dart';
 import 'collection_detail_page.dart';
@@ -47,6 +48,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
       appBar: AppBar(
         title: const Text('音乐库'),
         actions: <Widget>[
+          AssistantButton(state: state),
           if (state.platformCapabilities.supportsFileImport)
             IconButton(
               tooltip: '导入媒体文件',

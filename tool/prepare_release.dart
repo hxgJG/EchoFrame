@@ -51,8 +51,10 @@ Future<void> main(List<String> args) async {
       .toList()
     ..sort((a, b) => a.path.compareTo(b.path));
   final bin = tools.last.path;
-  final apk = File(
-      'build/app/outputs/apk/release/Lumio-$version-$build-android-universal.apk');
+  final builtApk = File('build/app/outputs/flutter-apk/app-release.apk');
+  final apk = preview && !builtApk.existsSync()
+      ? File('build/releases/$tag/Lumio-$version-$build-android-universal.apk')
+      : builtApk;
   if (!apk.existsSync()) throw StateError('未找到当前版本 Release APK。');
   final certificateOutput =
       await run('$bin/apksigner', ['verify', '--print-certs', apk.path]);

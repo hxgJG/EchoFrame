@@ -5,6 +5,7 @@ import '../../app/theme.dart';
 import '../../core/models/media_item.dart';
 import '../../shared/widgets/content_width.dart';
 import '../../shared/widgets/media_tile.dart';
+import '../assistant/assistant_page.dart';
 import '../music/audio_selection.dart';
 
 class SearchPage extends StatefulWidget {
@@ -36,7 +37,10 @@ class _SearchPageState extends State<SearchPage> {
     final query = _controller.text;
     final results = state.search(query);
     return Scaffold(
-      appBar: AppBar(title: const Text('搜索')),
+      appBar: AppBar(
+        title: const Text('搜索'),
+        actions: [AssistantButton(state: state)],
+      ),
       body: CenteredPageContent(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),

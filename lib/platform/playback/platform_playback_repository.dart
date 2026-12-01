@@ -39,6 +39,7 @@ class PlatformPlaybackRepository implements PlaybackRepository {
     MediaItem item,
     Duration position, {
     List<MediaItem> queue = const <MediaItem>[],
+    bool prioritizeQueue = false,
   }) async {
     if (!_isSupportedPlatform) {
       return;
@@ -46,11 +47,15 @@ class PlatformPlaybackRepository implements PlaybackRepository {
     final result = await _channel.invokeMapMethod<String, Object?>(
       'play',
       Platform.isAndroid
-          ? media3QueuePayload(
-              current: item,
-              queue: queue.isEmpty ? <MediaItem>[item] : queue,
-              position: position,
-            )
+          ? <String, Object?>{
+              ...media3QueuePayload(
+                current: item,
+                queue: queue,
+                position: position,
+                prioritizeQueue: prioritizeQueue,
+              ),
+              'prioritizeQueue': prioritizeQueue,
+            }
           : <String, Object?>{
               'mediaId': item.id,
               'kind': item.kind.name,
@@ -63,6 +68,26 @@ class PlatformPlaybackRepository implements PlaybackRepository {
             },
     );
     _setVideoTextureId(_asInt(result?['textureId']));
+  }
+
+  @override
+  Future<void> updateQueue(
+    MediaItem current,
+    List<MediaItem> queue, {
+    required bool prioritizeQueue,
+  }) async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    await _channel.invokeMethod<void>('updateQueue', <String, Object?>{
+      ...media3QueuePayload(
+        current: current,
+        queue: queue,
+        position: Duration.zero,
+        prioritizeQueue: prioritizeQueue,
+      ),
+      'prioritizeQueue': prioritizeQueue,
+    });
   }
 
   @override

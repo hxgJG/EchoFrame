@@ -2,22 +2,24 @@ part of 'app_state.dart';
 
 /// 持久播放列表的增删改与排序。
 extension PlaylistState on LumioAppState {
-  void createPlaylist(String name) {
+  Playlist? createPlaylist(String name,
+      {Iterable<String> mediaIds = const []}) {
     final trimmed = name.trim();
     if (trimmed.isEmpty) {
-      return;
+      return null;
     }
     final now = DateTime.now();
     final playlist = Playlist(
       id: 'playlist-${now.microsecondsSinceEpoch}',
       name: trimmed,
       description: '自定义播放列表',
-      mediaIds: const <String>[],
+      mediaIds: mediaIds.where((id) => _findItem(id) != null).toSet().toList(),
       updatedAt: now,
     );
     _playlists = <Playlist>[playlist, ..._playlists];
     _savePlaylists();
     _notify();
+    return playlist;
   }
 
   void renamePlaylist(String playlistId, String name) {

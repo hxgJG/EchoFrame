@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'app/app_state.dart';
 import 'app/spectrum_palette.dart';
 import 'app/theme.dart';
+import 'core/models/lumio_settings.dart';
+import 'features/assistant/assistant_page.dart';
 import 'features/music/lyric_calibration_dialog.dart';
 import 'features/music/music_home_page.dart';
 import 'features/music/music_library_page.dart';
@@ -88,13 +90,7 @@ class _LumioAppState extends State<LumioApp> {
         return alreadyOpen || route.isFirst;
       });
       if (alreadyOpen) return;
-      _navigatorKey.currentState?.push(MaterialPageRoute<void>(
-        settings: const RouteSettings(name: NowPlayingPage.routeName),
-        builder: (_) => AnimatedBuilder(
-          animation: state,
-          builder: (context, _) => NowPlayingPage(state: state),
-        ),
-      ));
+      _navigatorKey.currentState?.push(NowPlayingPage.route(state));
     });
   }
 
@@ -297,6 +293,12 @@ class LumioShell extends StatelessWidget {
         PlatformMenu(
           label: '前往',
           menus: <PlatformMenuItem>[
+            PlatformMenuItem(
+              label: '忆光助手…',
+              shortcut:
+                  const SingleActivator(LogicalKeyboardKey.keyK, meta: true),
+              onSelected: () => openAssistant(context, state),
+            ),
             for (final destination in _destinations)
               PlatformMenuItem(
                 label: destination.label,
@@ -371,15 +373,7 @@ class LumioShell extends StatelessWidget {
   }
 
   void _openNowPlaying(BuildContext context) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        settings: const RouteSettings(name: NowPlayingPage.routeName),
-        builder: (_) => AnimatedBuilder(
-          animation: state,
-          builder: (context, _) => NowPlayingPage(state: state),
-        ),
-      ),
-    );
+    Navigator.of(context).push(NowPlayingPage.route(state));
   }
 }
 
@@ -639,14 +633,53 @@ class _CompactShell extends StatelessWidget {
   }
 }
 
-Widget _pageFor(LumioAppState state) {
-  return switch (state.section) {
-    AppSection.home => MusicHomePage(state: state),
-    AppSection.music => MusicLibraryPage(state: state),
-    AppSection.playlists => PlaylistsPage(state: state),
-    AppSection.video => VideoPage(state: state),
-    AppSection.settings => SettingsPage(state: state),
-  };
+Widget _pageFor(LumioAppState state) =>
+    _ShellPages(key: _ShellPagesKey(state), state: state);
+
+// Keep the assistant session when resizing between desktop and compact shells.
+class _ShellPagesKey extends GlobalObjectKey<State<_ShellPages>> {
+  const _ShellPagesKey(super.value);
+}
+
+class _ShellPages extends StatefulWidget {
+  const _ShellPages({super.key, required this.state});
+
+  final LumioAppState state;
+
+  @override
+  State<_ShellPages> createState() => _ShellPagesState();
+}
+
+class _ShellPagesState extends State<_ShellPages> {
+  bool _openedAssistant = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    final showAssistant = state.section == AppSection.home &&
+        state.settings.homeMode == HomeMode.agent;
+    _openedAssistant |= showAssistant;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (!showAssistant)
+          switch (state.section) {
+            AppSection.home => MusicHomePage(state: state),
+            AppSection.music => MusicLibraryPage(state: state),
+            AppSection.playlists => PlaylistsPage(state: state),
+            AppSection.video => VideoPage(state: state),
+            AppSection.settings => SettingsPage(state: state),
+          },
+        if (_openedAssistant)
+          Visibility(
+            key: const ValueKey('assistant-home'),
+            visible: showAssistant,
+            maintainState: true,
+            child: AssistantPage(state: state, isHome: true),
+          ),
+      ],
+    );
+  }
 }
 
 class _LumioDestination {

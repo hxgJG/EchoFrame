@@ -50,6 +50,13 @@ abstract class PlaybackRepository {
     MediaItem item,
     Duration position, {
     List<MediaItem> queue = const <MediaItem>[],
+    bool prioritizeQueue = false,
+  });
+
+  Future<void> updateQueue(
+    MediaItem current,
+    List<MediaItem> queue, {
+    required bool prioritizeQueue,
   });
 
   Future<void> pause();

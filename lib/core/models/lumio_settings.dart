@@ -12,6 +12,8 @@ enum VideoScaleMode { fit, stretch, crop }
 
 enum MusicViewMode { list, grid }
 
+enum HomeMode { classic, agent }
+
 // 保留已持久化的枚举名；显示名称与色值按当前品牌色板映射。
 enum ThemeAccent { blue, coral, teal, violet }
 
@@ -19,6 +21,7 @@ enum SpectrumColorStyle { level, classic, rainbow, ocean, neon, fire, aurora }
 
 class LumioSettings {
   const LumioSettings({
+    this.homeMode = HomeMode.classic,
     this.themeMode = ThemeMode.light,
     this.themeId = 'mint',
     this.allowOnlineEnhancement = false,
@@ -44,6 +47,9 @@ class LumioSettings {
 
   factory LumioSettings.fromJson(Map<String, Object?> json) {
     return LumioSettings(
+      homeMode: json['homeMode'] == HomeMode.agent.name
+          ? HomeMode.agent
+          : HomeMode.classic,
       themeMode: _themeModeFromName(json['themeMode']?.toString()),
       themeId: json['themeId'] is String ? json['themeId'] as String : 'mint',
       allowOnlineEnhancement: json['allowOnlineEnhancement'] == true,
@@ -88,6 +94,7 @@ class LumioSettings {
     );
   }
 
+  final HomeMode homeMode;
   final ThemeMode themeMode;
   final String themeId;
   final bool allowOnlineEnhancement;
@@ -123,6 +130,7 @@ class LumioSettings {
   }
 
   LumioSettings copyWith({
+    HomeMode? homeMode,
     ThemeMode? themeMode,
     String? themeId,
     bool? allowOnlineEnhancement,
@@ -146,6 +154,7 @@ class LumioSettings {
     SpectrumColorStyle? spectrumColorStyle,
   }) {
     return LumioSettings(
+      homeMode: homeMode ?? this.homeMode,
       themeMode: themeMode ?? this.themeMode,
       themeId: themeId ?? this.themeId,
       allowOnlineEnhancement:
@@ -174,6 +183,7 @@ class LumioSettings {
 
   Map<String, Object?> toJson() {
     return <String, Object?>{
+      'homeMode': homeMode.name,
       'themeMode': themeMode.name,
       'themeId': themeId,
       'allowOnlineEnhancement': allowOnlineEnhancement,

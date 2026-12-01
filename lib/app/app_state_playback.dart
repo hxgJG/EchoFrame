@@ -3,8 +3,12 @@ part of 'app_state.dart';
 /// 播放控制、队列、计时器与原生播放事件。
 /// 拆到独立 part 只为可读性，状态仍由 LumioAppState 独占，订阅关系未变。
 extension PlaybackState on LumioAppState {
-  void play(MediaItem item, {Duration? startPosition}) {
-    _playbackStartRevision++;
+  void play(MediaItem item, {Duration? startPosition}) =>
+      _play(item, startPosition: startPosition);
+
+  void _play(MediaItem item,
+      {Duration? startPosition, bool useExplicitQueue = false}) {
+    final revision = ++_playbackStartRevision;
     if (item.sourceId == portableMediaSource) {
       _playbackError = '这是备份中的媒体记录，尚未关联本机文件。请添加或扫描对应音视频后再播放。';
       _notify();
@@ -31,14 +35,19 @@ extension PlaybackState on LumioAppState {
     _applyEqualizerPreset();
     _playbackRepository.setShuffleEnabled(_shuffleEnabled);
     _playbackRepository.setRepeatMode(_repeatMode);
+    // Queue edits replace the list, including while native playback starts.
+    final initialQueueIds = _queueIds;
+    final prioritizeQueue = useExplicitQueue || initialQueueIds.isNotEmpty;
     _playbackRepository
         .play(
       _currentItem!,
       _position,
-      queue: _nativePlaybackQueue(_currentItem!),
+      queue: _nativePlaybackQueue(_currentItem!, prioritizeQueue),
+      prioritizeQueue: prioritizeQueue,
     )
         .catchError(
       (Object error) {
+        if (_disposed || revision != _playbackStartRevision) return;
         _playbackError = error.toString();
         _isPlaying = false;
         _stopPositionTimer();
@@ -47,6 +56,10 @@ extension PlaybackState on LumioAppState {
       },
     ).whenComplete(
       () {
+        if (_disposed || revision != _playbackStartRevision) return;
+        if (_playbackError == null && !listEquals(initialQueueIds, _queueIds)) {
+          _syncNativeQueue();
+        }
         _videoTextureId = _playbackRepository.videoTextureId;
         _notify();
       },
@@ -90,11 +103,13 @@ extension PlaybackState on LumioAppState {
         (Object error) {
           final item = _currentItem;
           if (item != null) {
+            final prioritizeQueue = _queueIds.isNotEmpty;
             _playbackRepository
                 .play(
               item,
               _position,
-              queue: _nativePlaybackQueue(item),
+              queue: _nativePlaybackQueue(item, prioritizeQueue),
+              prioritizeQueue: prioritizeQueue,
             )
                 .catchError(
               (Object retryError) {
@@ -481,20 +496,23 @@ extension PlaybackState on LumioAppState {
       return;
     }
     _queueIds = <String>[..._queueIds, mediaId];
+    _syncNativeQueue();
     _saveState();
     _notify();
   }
 
   /// 从合集（专辑/艺术家/歌单）第一首开始播放，其余按顺序排入队列。
   /// 备份中尚未关联本机文件的记录会被跳过。
-  void playAll(Iterable<String> mediaIds) {
+  /// 默认保留原有队列。允许调用方在用户确认后以合集替换队列。
+  void playAll(Iterable<String> mediaIds, {bool replaceQueue = false}) {
     final items = _itemsForIds(mediaIds.toList(growable: false))
         .where((item) => item.sourceId != portableMediaSource)
         .toList(growable: false);
     if (items.isEmpty) return;
-    play(items.first);
     final rest = items.skip(1).map((item) => item.id).toList(growable: false);
-    if (rest.isNotEmpty) addManyToQueue(rest);
+    // 原生播放器启动时就需要拿到更新后的队列。
+    _queueIds = replaceQueue ? rest : <String>[..._queueIds, ...rest];
+    _play(items.first, useExplicitQueue: replaceQueue);
   }
 
   void addManyToQueue(Iterable<String> mediaIds) {
@@ -503,6 +521,7 @@ extension PlaybackState on LumioAppState {
       return;
     }
     _queueIds = <String>[..._queueIds, ...validIds];
+    _syncNativeQueue();
     _saveState();
     _notify();
   }
@@ -511,6 +530,7 @@ extension PlaybackState on LumioAppState {
     final ids = List<String>.from(_queueIds);
     ids.remove(mediaId);
     _queueIds = ids;
+    _syncNativeQueue();
     _saveState();
     _notify();
   }
@@ -522,6 +542,7 @@ extension PlaybackState on LumioAppState {
     }
     ids.removeAt(index);
     _queueIds = ids;
+    _syncNativeQueue();
     _saveState();
     _notify();
   }
@@ -533,6 +554,7 @@ extension PlaybackState on LumioAppState {
     }
     _reorder(ids, oldIndex, newIndex);
     _queueIds = ids;
+    _syncNativeQueue();
     _saveState();
     _notify();
   }
@@ -542,6 +564,7 @@ extension PlaybackState on LumioAppState {
       return;
     }
     _queueIds = const <String>[];
+    _syncNativeQueue();
     _saveState();
     _notify();
   }
@@ -617,6 +640,7 @@ extension PlaybackState on LumioAppState {
       final nextQueueIds = List<String>.from(_queueIds)..removeAt(queueIndex);
       _queueIds = nextQueueIds;
     }
+    _playbackStartRevision++;
     _playbackEpoch++;
     _lyricCalibration = null;
     _updateCurrentVideoResumePosition(forceSave: true);
@@ -630,6 +654,7 @@ extension PlaybackState on LumioAppState {
     _replaceItem(_currentItem!);
     _position = Duration.zero;
     _isPlaying = true;
+    if (_queueIds.isNotEmpty) _syncNativeQueue();
     _startPositionTimer();
     _saveState(
       partitions: const <AppStoragePartition>{
@@ -703,6 +728,11 @@ extension PlaybackState on LumioAppState {
             .toList();
     final index = pool.indexWhere((item) => item.id == current.id);
     final isLast = index < 0 || index >= pool.length - 1;
+    final queued = _popNextQueuedItem();
+    if (queued != null) {
+      play(queued);
+      return;
+    }
     if (_repeatMode == RepeatMode.off && isLast && !_shuffleEnabled) {
       _position = current.duration;
       _isPlaying = false;
@@ -849,24 +879,37 @@ extension PlaybackState on LumioAppState {
     return item.lastPosition;
   }
 
-  List<MediaItem> _nativePlaybackQueue(MediaItem current) {
-    final pool =
-        (current.kind == MediaKind.video ? _videoItems : _sortedAudioItems())
-            .where((e) => e.sourceId != portableMediaSource)
-            .toList();
-    final currentIndex = pool.indexWhere((item) => item.id == current.id);
-    final beforeAndCurrent = currentIndex < 0
-        ? <MediaItem>[current]
-        : pool.take(currentIndex + 1).toList(growable: false);
-    final remaining = currentIndex < 0
-        ? pool
-        : pool.skip(currentIndex + 1).toList(growable: false);
-    return <MediaItem>[
-      ...beforeAndCurrent,
-      ...queueItems.where((item) =>
-          item.kind == current.kind && item.sourceId != portableMediaSource),
-      ...remaining,
-    ];
+  List<MediaItem> _nativePlaybackQueue(
+      MediaItem current, bool prioritizeQueue) {
+    if (prioritizeQueue) {
+      // Media3 handles contiguous items of this kind. Dart starts the next
+      // timeline when the queue switches between audio and video.
+      return _queueIds
+          .map(_findItem)
+          .whereType<MediaItem>()
+          .where((item) => item.sourceId != portableMediaSource)
+          .takeWhile((item) => item.kind == current.kind)
+          .toList(growable: false);
+    }
+    return (current.kind == MediaKind.video ? _videoItems : _sortedAudioItems())
+        .where((item) => item.sourceId != portableMediaSource)
+        .toList(growable: false);
+  }
+
+  void _syncNativeQueue() {
+    final current = _currentItem;
+    if (current == null || _playbackNeedsReload || _playbackError != null)
+      return;
+    final prioritizeQueue = _queueIds.isNotEmpty;
+    unawaited(_playbackRepository
+        .updateQueue(
+      current,
+      _nativePlaybackQueue(current, prioritizeQueue),
+      prioritizeQueue: prioritizeQueue,
+    )
+        .catchError((Object error) {
+      debugPrint('Unable to synchronize the native playback queue: $error');
+    }));
   }
 
   MediaItem? _popNextQueuedItem() {
