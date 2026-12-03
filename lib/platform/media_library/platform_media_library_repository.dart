@@ -277,7 +277,9 @@ class PlatformMediaLibraryRepository implements MediaLibraryRepository {
   Future<MediaFileOperationResult> performFileOperation(
     MediaFileOperationRequest request,
   ) async {
-    if (!Platform.isAndroid && !Platform.isMacOS) {
+    if (!Platform.isAndroid &&
+        !Platform.isMacOS &&
+        !(Platform.isIOS && request.type == MediaFileOperationType.delete)) {
       return const MediaFileOperationResult(
         status: MediaFileOperationStatus.unsupported,
         message: '当前平台暂未接入真实媒体文件操作。',

@@ -633,7 +633,13 @@ class _SongMenu extends StatelessWidget {
           const PopupMenuItem(value: 'renameFile', child: Text('重命名文件')),
           const PopupMenuItem(value: 'moveFile', child: Text('移动文件')),
         ],
-        const PopupMenuItem(value: 'deleteFile', child: Text('从媒体库移除')),
+        const PopupMenuItem(value: 'removeFromLibrary', child: Text('从媒体库移除')),
+        if (state.canDeleteSongFile(item))
+          PopupMenuItem(
+            value: 'deleteFile',
+            child: Text('删除文件',
+                style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          ),
         PopupMenuItem(
           value: 'favorite',
           child: Text(item.isFavorite ? '取消收藏' : '收藏'),
@@ -671,6 +677,8 @@ class _SongMenu extends StatelessWidget {
             await _renameFile(context);
           case 'moveFile':
             await _moveFile(context);
+          case 'removeFromLibrary':
+            await _removeFromLibrary(context);
           case 'deleteFile':
             await _deleteFile(context);
           case 'detail':
@@ -752,6 +760,93 @@ class _SongMenu extends StatelessWidget {
   }
 
   Future<void> _deleteFile(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final isImportedCopy = item.sourceId == 'ios-imported';
+    final isManagedFile = isImportedCopy || item.sourceId == 'lumio-received';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final theme = Theme.of(dialogContext);
+        final colors = theme.colorScheme;
+        return AlertDialog(
+          title: const Text('永久删除歌曲文件？'),
+          scrollable: true,
+          content: SizedBox(
+            width: 400,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(item.title, style: theme.textTheme.titleMedium),
+                    if (isManagedFile && item.folder.isNotEmpty)
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: colors.primaryContainer,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 3,
+                          ),
+                          child: Text(
+                            item.folder,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: colors.onPrimaryContainer,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                if (!isManagedFile) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    item.path,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                Text(
+                  isImportedCopy
+                      ? '将删除忆光中的导入副本，无法在忆光中恢复。'
+                      : '将删除设备上的音频文件，无法在忆光中恢复。',
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: colors.error,
+                foregroundColor: colors.onError,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('永久删除'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !context.mounted) return;
+    final result = await state.deleteSongFile(item);
+    if (messenger.mounted) {
+      messenger.showSnackBar(SnackBar(content: Text(result.message)));
+    }
+  }
+
+  Future<void> _removeFromLibrary(BuildContext context) async {
     if (!await _confirmRemoveFromLibrary(context, 1) || !context.mounted) {
       return;
     }

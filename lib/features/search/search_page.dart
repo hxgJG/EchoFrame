@@ -19,135 +19,281 @@ class SearchPage extends StatefulWidget {
 }
 
 class _SearchPageState extends State<SearchPage> {
-  final TextEditingController _controller = TextEditingController();
+  final _controller = TextEditingController();
+  final _scroll = ScrollController();
+  var _layout = MusicResultLayout.list;
 
   @override
   void dispose() {
     _controller.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
-  Future<void> _searchOnline(BuildContext context) {
-    final state = widget.state;
-    return showMusicDownloader(
-      context,
-      keyword: _controller.text,
-      importSong: (song, download) async {
-        final item = await state.importOnlineAudio(
-          source: download.file,
-          gequbaoId: song.id,
-          title: song.title,
-          artist: song.artist,
-          extension: download.extension,
-          duration: download.duration,
-        );
-        return '已加入音乐库：${item.title}';
-      },
-      saveLyrics: (song, lyrics) => state.saveOnlineLyrics(
+  void _queryChanged() {
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    setState(() {});
+  }
+
+  void _play(BuildContext context, MediaItem item) {
+    widget.state.recordSearch(_controller.text);
+    selectAudioItem(context, widget.state, item);
+  }
+
+  Future<String> _importSong(
+    LumioAppState state,
+    GequbaoSong song,
+    QuarkDownload download,
+  ) async {
+    final item = await state.importOnlineAudio(
+      source: download.file,
+      gequbaoId: song.id,
+      title: song.title,
+      artist: song.artist,
+      extension: download.extension,
+      duration: download.duration,
+    );
+    return '已加入音乐库：${item.title}';
+  }
+
+  Future<String> _saveLyrics(
+    LumioAppState state,
+    GequbaoSong song,
+    String lyrics,
+  ) =>
+      state.saveOnlineLyrics(
         songId: song.id,
         title: song.title,
         artist: song.artist,
         lyricsText: lyrics,
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-        animation: widget.state,
-        builder: (context, _) => _build(context),
       );
 
-  Widget _build(BuildContext context) {
+  @override
+  Widget build(BuildContext context) {
     final state = widget.state;
-    final query = _controller.text;
-    final results = state.search(query);
+    final query = _controller.text.trim();
     return Scaffold(
       appBar: AppBar(
         title: const Text('搜索'),
         actions: [AssistantButton(state: state)],
       ),
-      body: CenteredPageContent(
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-          children: <Widget>[
-            TextField(
-              controller: _controller,
-              onSubmitted: (_) => state.recordSearch(query),
-              decoration: InputDecoration(
-                hintText: '搜索歌曲、艺术家、专辑、视频或文件夹',
-                prefixIcon: const Icon(Icons.search_rounded),
-                suffixIcon: query.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: '清空',
-                        onPressed: () {
-                          _controller.clear();
-                          setState(() {});
-                        },
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                filled: true,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-              textInputAction: TextInputAction.search,
-              onChanged: (_) => setState(() {}),
-            ),
-            const SizedBox(height: 16),
-            if (query.trim().isNotEmpty)
-              FilledButton.tonalIcon(
-                onPressed: () => _searchOnline(context),
-                icon: const Icon(Icons.cloud_download_rounded),
-                label: const Text('搜索歌曲宝并下载'),
-              ),
-            if (query.trim().isEmpty) ...<Widget>[
-              if (state.recentSearches.isNotEmpty)
-                _RecentSearches(
-                  values: state.recentSearches,
-                  onSelected: (value) {
-                    _controller.text = value;
-                    _controller.selection = TextSelection.collapsed(
-                        offset: _controller.text.length);
-                    state.recordSearch(value);
-                    setState(() {});
-                  },
-                  onRemove: state.removeRecentSearch,
-                  onClear: state.clearRecentSearches,
-                ),
-              if (state.recentSearches.isNotEmpty) const SizedBox(height: 16),
-              const _SearchEmpty(
-                icon: Icons.manage_search_rounded,
-                title: '输入关键词开始本地搜索',
-                message: '搜索只读取本机媒体索引，不需要网络。',
-              ),
-            ] else if (results.isEmpty)
-              const _SearchEmpty(
-                icon: Icons.search_off_rounded,
-                title: '没有找到匹配内容',
-                message: '可以尝试标题、艺术家、专辑或文件夹名。',
-              )
-            else
-              ...results.map(
-                (item) => MediaTile(
-                  item: item,
-                  onTap: () {
-                    state.recordSearch(query);
-                    selectAudioItem(context, state, item);
-                  },
-                  trailing: Icon(
-                    item.kind == MediaKind.audio
-                        ? Icons.music_note_rounded
-                        : Icons.movie_rounded,
-                    color: LumioTheme.mediaColor(
-                      item.kind,
-                      context,
+      body: SafeArea(
+        child: CenteredPageContent(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Column(
+              children: [
+                TextField(
+                  controller: _controller,
+                  onSubmitted: (value) => state.recordSearch(value),
+                  decoration: InputDecoration(
+                    hintText: '搜索歌曲、歌手、专辑、视频或文件夹',
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: _controller.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: '清空搜索',
+                            onPressed: () {
+                              _controller.clear();
+                              _queryChanged();
+                            },
+                            icon: const Icon(Icons.close_rounded),
+                          ),
+                    filled: true,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide.none,
                     ),
                   ),
+                  textInputAction: TextInputAction.search,
+                  onChanged: (_) => _queryChanged(),
                 ),
+                const SizedBox(height: 8),
+                if (query.isNotEmpty)
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: MusicResultLayoutToggle(
+                      value: _layout,
+                      onChanged: (layout) => setState(() => _layout = layout),
+                    ),
+                  ),
+                Expanded(
+                  child: CustomScrollView(
+                    controller: _scroll,
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    slivers: [
+                      AnimatedBuilder(
+                        animation: state,
+                        builder: (context, _) =>
+                            _buildLocalResults(context, query),
+                      ),
+                      OnlineMusicResults(
+                        keyword: query,
+                        layout: _layout,
+                        importSong: (song, download) =>
+                            _importSong(state, song, download),
+                        saveLyrics: (song, lyrics) =>
+                            _saveLyrics(state, song, lyrics),
+                      ),
+                      const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLocalResults(BuildContext context, String query) {
+    final state = widget.state;
+    if (query.isEmpty) {
+      return SliverToBoxAdapter(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (state.recentSearches.isNotEmpty) ...[
+              _RecentSearches(
+                values: state.recentSearches,
+                onSelected: (value) {
+                  _controller.value = TextEditingValue(
+                    text: value,
+                    selection: TextSelection.collapsed(offset: value.length),
+                  );
+                  state.recordSearch(value);
+                  _queryChanged();
+                },
+                onRemove: state.removeRecentSearch,
+                onClear: state.clearRecentSearches,
               ),
+              const SizedBox(height: 16),
+            ],
+            const _SearchEmpty(
+              icon: Icons.manage_search_rounded,
+              title: '输入关键词开始搜索',
+              message: '查找本地媒体和网络歌曲。',
+            ),
+          ],
+        ),
+      );
+    }
+    final results = state.search(query);
+    final text = Theme.of(context).textTheme;
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 8),
+            child: Row(
+              children: [
+                Expanded(child: Text('本地结果', style: text.titleLarge)),
+                if (results.isNotEmpty)
+                  Text('${results.length} 项', style: text.bodySmall),
+              ],
+            ),
+          ),
+        ),
+        if (results.isEmpty)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                '本地没有匹配内容。',
+                style: text.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant),
+              ),
+            ),
+          )
+        else if (_layout == MusicResultLayout.grid)
+          SliverLayoutBuilder(
+            builder: (context, constraints) => SliverGrid.builder(
+              gridDelegate:
+                  musicResultGridDelegate(context, constraints.crossAxisExtent),
+              itemCount: results.length,
+              itemBuilder: (context, index) => _LocalMediaCard(
+                item: results[index],
+                onTap: () => _play(context, results[index]),
+              ),
+            ),
+          )
+        else
+          SliverList.separated(
+            itemCount: results.length,
+            itemBuilder: (context, index) {
+              final item = results[index];
+              return MediaTile(
+                item: item,
+                onTap: () => _play(context, item),
+                trailing: Icon(
+                  item.kind == MediaKind.audio
+                      ? Icons.music_note_rounded
+                      : Icons.movie_rounded,
+                  color: LumioTheme.mediaColor(item.kind, context),
+                ),
+              );
+            },
+            separatorBuilder: (context, index) => const Divider(height: 1),
+          ),
+      ],
+    );
+  }
+}
+
+class _LocalMediaCard extends StatelessWidget {
+  const _LocalMediaCard({required this.item, required this.onTap});
+
+  final MediaItem item;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Material(
+      color: colors.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AspectRatio(
+              aspectRatio: 1,
+              child: LayoutBuilder(
+                builder: (context, constraints) =>
+                    MediaArtwork(item: item, size: constraints.maxWidth),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall),
+                  Text(item.subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall
+                          ?.copyWith(color: colors.onSurfaceVariant)),
+                ],
+              ),
+            ),
+            const Spacer(),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 12, 8),
+                child: Icon(Icons.play_circle_outline_rounded,
+                    size: 32, color: LumioTheme.mediaColor(item.kind, context)),
+              ),
+            ),
           ],
         ),
       ),

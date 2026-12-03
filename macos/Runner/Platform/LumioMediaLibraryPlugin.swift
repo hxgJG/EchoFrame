@@ -1,6 +1,7 @@
 import AVFoundation
 import Cocoa
 import CryptoKit
+import Darwin
 import FlutterMacOS
 import UniformTypeIdentifiers
 
@@ -697,6 +698,9 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin {
           !mediaIDs.isEmpty else {
       return ["status": "failed", "message": "文件操作参数无效。"]
     }
+    if type == "delete" {
+      return deleteSongFile(mediaIDs: mediaIDs, expectedPath: arguments["expectedPath"] as? String)
+    }
     if type == "writeTags" {
       return ["status": "unsupported", "message": "macOS 首版暂不写回媒体标签。"]
     }
@@ -739,6 +743,43 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin {
     } catch {
       return ["status": "failed", "message": error.localizedDescription]
     }
+  }
+
+  private func deleteSongFile(mediaIDs: [String], expectedPath: String?) -> [String: Any] {
+    let unavailable = ["status": "failed", "message": "歌曲文件不存在、位置已变化或未获得文件访问权限。"]
+    guard mediaIDs.count == 1, let id = mediaIDs.first, let indexed = mediaIndex[id],
+          indexed.kind == "audio", indexed.path == expectedPath,
+          let root = bookmarkStore.startAccess(forFilePath: indexed.path) else {
+      return unavailable
+    }
+    defer { root.stopAccessingSecurityScopedResource() }
+
+    let source = URL(fileURLWithPath: indexed.path).standardizedFileURL
+    let rootURL = root.standardizedFileURL
+    let resolvedRoot = rootURL.resolvingSymlinksInPath()
+    let expectedURL = source.path == rootURL.path
+      ? resolvedRoot
+      : resolvedRoot.appendingPathComponent(String(source.path.dropFirst(rootURL.path.count + 1)))
+    do {
+      let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+      guard audioExtensions.contains(source.pathExtension.lowercased()),
+            values.isRegularFile == true, values.isSymbolicLink == false,
+            source.resolvingSymlinksInPath().path == expectedURL.path else {
+        return unavailable
+      }
+      guard unlink(source.path) == 0 else {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+      }
+    } catch {
+      return ["status": "failed", "message": "无法删除歌曲文件：\(error.localizedDescription)"]
+    }
+
+    mediaIndex.removeValue(forKey: id)
+    if var snapshot = loadSnapshot(), let audio = snapshot["audioItems"] as? [[String: Any]] {
+      snapshot["audioItems"] = audio.filter { ($0["id"] as? String) != id }
+      try? writeSnapshot(snapshot)
+    }
+    return ["status": "completed", "message": "已永久删除歌曲文件。", "affectedMediaIds": [id]]
   }
 
   private func rebuildIndex(from snapshot: [String: Any]) {

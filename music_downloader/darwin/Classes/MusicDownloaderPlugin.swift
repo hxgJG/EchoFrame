@@ -10,22 +10,27 @@ import FlutterMacOS
 
 public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationDelegate, WKUIDelegate {
   private static let sharePath = #"^/s/[A-Za-z0-9]+/?$"#
+  private static let songPath = #"^/music/[0-9]+/?$"#
+  private static let songHosts: Set<String> = ["www.gequbao.com", "gequbao.com"]
   private static let pageHosts: Set<String> = ["pan.quark.cn", "uop.quark.cn", "account.quark.cn"]
   fileprivate static let audioExtensions: Set<String> = ["mp3", "flac", "m4a", "aac", "wav", "ogg", "opus", "aiff", "alac"]
   fileprivate static let maxBytes: Int64 = 256 * 1024 * 1024
   private var webView: WKWebView?
+  private var songPage: URL?
   private var result: FlutterResult?
   private var downloadHandler: AnyObject?
   private var probe: Timer?
   private var deadline: TimeInterval = 0
   private var evaluating = false
   private var clicked = false
+  private var preparingSong = false
   private var attemptedLogin = false
   private var returnedToShare = false
   #if os(iOS)
   private var panel: UINavigationController?
   #else
   private var panel: NSWindow?
+  private var backgroundWindow: NSWindow?
   #endif
 
   public static func register(with registrar: FlutterPluginRegistrar) {
@@ -42,10 +47,9 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
         guard call.method == "download" else { reply(FlutterMethodNotImplemented); return }
         guard let arguments = call.arguments as? [String: Any],
               let raw = arguments["url"] as? String, let url = URL(string: raw),
-              url.host == "pan.quark.cn", Self.trustedPage(url),
-              url.path.range(of: Self.sharePath, options: .regularExpression) != nil,
+              Self.isShare(url) || Self.isSong(url),
               let script = arguments["script"] as? String, !script.isEmpty else {
-          reply(FlutterError(code: "invalidRequest", message: "夸克下载请求无效。", details: nil))
+          reply(FlutterError(code: "invalidRequest", message: "下载请求无效。", details: nil))
           return
         }
         start(url, script: script, reply: reply)
@@ -56,16 +60,35 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     url.scheme == "https" && url.user == nil && url.port == nil && pageHosts.contains(url.host ?? "")
   }
 
+  private static func isShare(_ url: URL) -> Bool {
+    url.host == "pan.quark.cn" && trustedPage(url) &&
+      url.path.range(of: sharePath, options: .regularExpression) != nil
+  }
+
+  private static func isSong(_ url: URL) -> Bool {
+    url.scheme == "https" && url.user == nil && url.password == nil && url.port == nil &&
+      songHosts.contains(url.host ?? "") && !url.path.isEmpty && url.query == nil && url.fragment == nil &&
+      url.path.range(of: songPath, options: .regularExpression) != nil
+  }
+
   private func start(_ url: URL, script: String, reply: @escaping FlutterResult) {
     guard result == nil else {
       reply(FlutterError(code: "busy", message: "已有歌曲正在下载。", details: nil))
       return
     }
     guard #available(iOS 14.5, macOS 11.3, *) else {
-      reply(FlutterError(code: "unsupported", message: "当前系统版本不支持夸克下载。", details: nil))
+      reply(FlutterError(code: "unsupported", message: "当前系统版本不支持歌曲下载。", details: nil))
       return
     }
     let configuration = WKWebViewConfiguration()
+    if Self.isSong(url) {
+      songPage = url
+      configuration.websiteDataStore = .nonPersistent()
+      configuration.mediaTypesRequiringUserActionForPlayback = []
+      #if os(iOS)
+      configuration.allowsInlineMediaPlayback = true
+      #endif
+    }
     #if os(iOS)
     configuration.defaultWebpagePreferences.preferredContentMode = .desktop
     let frame = UIScreen.main.bounds
@@ -75,11 +98,31 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     let web = WKWebView(frame: frame, configuration: configuration)
     web.navigationDelegate = self
     web.uiDelegate = self
+    if songPage != nil {
+      // Media preloading requires an attached WebView even while the page stays offscreen.
+      #if os(iOS)
+      guard let host = Self.topViewController()?.view.window else {
+        songPage = nil
+        reply(FlutterError(code: "unavailable", message: "无法开始下载。", details: nil))
+        return
+      }
+      web.frame.origin.x = -frame.width
+      web.isUserInteractionEnabled = false
+      web.accessibilityElementsHidden = true
+      host.insertSubview(web, at: 0)
+      #else
+      let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      window.contentView = web
+      backgroundWindow = window
+      #endif
+    }
     let path = url.path.hasSuffix("/") ? String(url.path.dropLast()) : url.path
     result = reply
     webView = web
     evaluating = false
     clicked = false
+    preparingSong = false
     attemptedLogin = false
     returnedToShare = false
     waitFor(20)
@@ -98,13 +141,19 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     if ProcessInfo.processInfo.systemUptime >= deadline {
       let message: String
       if downloadHandler != nil { message = "下载音频超时，请重试。" }
-      else if panel != nil { message = "夸克登录超时，请重试。" }
-      else if clicked { message = "夸克未返回音频下载，请重试。" }
-      else { message = "未找到夸克分享的下载入口，请重试。" }
+      else if panel != nil { message = "登录超时，请重试。" }
+      else if clicked || preparingSong { message = "未能获取音频文件，请重试。" }
+      else { message = "未找到下载入口，请重试。" }
       fail("timeout", message)
       return
     }
-    guard downloadHandler == nil, !evaluating, web.url.map(Self.trustedPage) == true else { return }
+    guard downloadHandler == nil, !evaluating, let current = web.url else { return }
+    if let songPage {
+      guard !clicked, current == songPage else { return }
+      inspectSong(web, script: script, path: path)
+      return
+    }
+    guard Self.trustedPage(current) else { return }
     evaluating = true
     // The validated path contains only slashes and ASCII alphanumerics.
     web.evaluateJavaScript("\(script)('\(path)', \(!clicked))") { [weak self, weak web] status, _ in
@@ -120,25 +169,54 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
       case "home" where self.panel != nil && !self.returnedToShare:
         self.returnedToShare = true
         web.load(URLRequest(url: url))
-      case "expired": self.fail("expired", "夸克分享已失效或文件已移除。")
-      case "ambiguous": self.fail("ambiguous", "夸克分享中没有唯一的 MP3 文件。")
-      case "client": self.fail("clientRequired", "该分享需要在夸克客户端处理。")
+      case "expired": self.fail("expired", "下载链接已失效或文件已移除。")
+      case "ambiguous": self.fail("ambiguous", "未能确定要下载的音频文件。")
+      case "client": self.fail("clientRequired", "该歌曲暂时无法在应用内下载。")
       default: break
+      }
+    }
+  }
+
+  private func inspectSong(_ web: WKWebView, script: String, path: String) {
+    guard #available(iOS 14.5, macOS 11.3, *) else { return }
+    // The validated path contains only slashes and digits. A new session gets one click.
+    let mayPrepare = !preparingSong
+    evaluating = true
+    web.evaluateJavaScript("\(script)('\(path)', \(mayPrepare))") { [weak self, weak web] value, _ in
+      guard let self, let web, self.webView === web else { return }
+      self.evaluating = false
+      guard web.url == self.songPage, let status = value as? String else { return }
+      switch status {
+      case "preparing":
+        self.preparingSong = true
+        self.waitFor(60)
+      case "mediaTimeout":
+        self.fail("timeout", "音频加载超时，请重试。")
+      case "unavailable":
+        self.fail("unavailable", "这首歌暂时没有可用的下载链接。")
+      default:
+        guard let url = URL(string: status), DownloadedAudio.trustedDirectFile(url) else { return }
+        self.clicked = true
+        self.waitFor(25)
+        web.startDownload(using: URLRequest(url: url)) { [weak self, weak web] download in
+          guard let self, let web else { download.cancel { _ in }; return }
+          self.beginDownload(download, from: web)
+        }
       }
     }
   }
 
   private func showLogin(_ web: WKWebView) {
     guard panel == nil else { return }
-    guard !attemptedLogin else { fail("loginRequired", "夸克登录未生效，请重试。"); return }
+    guard !attemptedLogin else { fail("loginRequired", "登录未完成，请重试。"); return }
     #if os(iOS)
     guard let presenter = Self.topViewController() else {
-      fail("unavailable", "无法打开夸克登录窗口。")
+      fail("unavailable", "无法打开登录窗口。")
       return
     }
     let controller = UIViewController()
     controller.view = web
-    controller.title = "登录夸克网盘"
+    controller.title = "登录后继续下载"
     controller.navigationItem.rightBarButtonItem = UIBarButtonItem(
       barButtonSystemItem: .close, target: self, action: #selector(close)
     )
@@ -151,7 +229,7 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
       contentRect: NSRect(x: 0, y: 0, width: 860, height: 650),
       styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false
     )
-    window.title = "登录夸克网盘"
+    window.title = "登录后继续下载"
     window.isReleasedWhenClosed = false
     window.contentView = web
     window.delegate = self
@@ -205,20 +283,29 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     probe?.invalidate()
     probe = nil
     if #available(iOS 14.5, macOS 11.3, *) {
-      (downloadHandler as? QuarkDownload)?.cancel()
+      (downloadHandler as? DownloadedAudio)?.cancel()
     }
     downloadHandler = nil
     webView?.navigationDelegate = nil
     webView?.uiDelegate = nil
     webView?.stopLoading()
+    if songPage != nil {
+      #if os(iOS)
+      webView?.removeFromSuperview()
+      #else
+      backgroundWindow?.contentView = nil
+      backgroundWindow = nil
+      #endif
+    }
     webView = nil
+    songPage = nil
     hideLogin()
     reply(value)
   }
 
   public func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-    if let url = action.request.url, Self.trustedPage(url) { webView.load(action.request) }
+    if songPage == nil, let url = action.request.url, Self.trustedPage(url) { webView.load(action.request) }
     return nil
   }
 
@@ -228,6 +315,10 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
       decisionHandler(action.request.url?.scheme == "https" ? .allow : .cancel)
       return
     }
+    if let songPage {
+      decisionHandler(action.request.url == songPage ? .allow : .cancel)
+      return
+    }
     if let url = action.request.url, Self.trustedPage(url) {
       if #available(iOS 14.5, macOS 11.3, *), action.shouldPerformDownload {
         decisionHandler(.download)
@@ -235,7 +326,7 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
         decisionHandler(.allow)
       }
     } else if #available(iOS 14.5, macOS 11.3, *),
-              let url = action.request.url, QuarkDownload.trustedFile(url),
+              let url = action.request.url, DownloadedAudio.trustedFile(url),
               action.shouldPerformDownload || Self.audioExtensions.contains(url.pathExtension.lowercased()) {
       decisionHandler(.download)
     } else {
@@ -245,15 +336,19 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
 
   public func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+    if let songPage, response.isForMainFrame {
+      decisionHandler(response.response.url == songPage ? .allow : .cancel)
+      return
+    }
     let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
     let attachment = disposition?.lowercased().hasPrefix("attachment") == true
     if response.isForMainFrame && (attachment || !response.canShowMIMEType) {
       if #available(iOS 14.5, macOS 11.3, *),
-         let url = response.response.url, QuarkDownload.trustedFile(url) {
+         let url = response.response.url, DownloadedAudio.trustedFile(url) {
         decisionHandler(.download)
       } else {
         decisionHandler(.cancel)
-        fail("invalidAudio", "夸克返回的文件无法作为音频下载。")
+        fail("invalidAudio", "该文件无法作为音频下载。")
       }
     } else {
       decisionHandler(.allow)
@@ -278,7 +373,7 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     }
     hideLogin()
     waitFor(300)
-    let handler = QuarkDownload(download) { [weak self] file in
+    let handler = DownloadedAudio(download, direct: songPage != nil) { [weak self] file in
       guard let self else { return }
       self.downloadHandler = nil
       if let file { self.finish(file) }
@@ -299,15 +394,17 @@ extension MusicDownloaderPlugin: NSWindowDelegate {
 #endif
 
 @available(iOS 14.5, macOS 11.3, *)
-private final class QuarkDownload: NSObject, WKDownloadDelegate {
+private final class DownloadedAudio: NSObject, WKDownloadDelegate {
   private let download: WKDownload
+  private let direct: Bool
   private let completion: ([String: Any]?) -> Void
   private var destination: URL?
   private var progressObservation: NSKeyValueObservation?
   private var done = false
 
-  init(_ download: WKDownload, completion: @escaping ([String: Any]?) -> Void) {
+  init(_ download: WKDownload, direct: Bool, completion: @escaping ([String: Any]?) -> Void) {
     self.download = download
+    self.direct = direct
     self.completion = completion
     super.init()
     progressObservation = download.progress.observe(\.completedUnitCount, options: [.new]) { [weak self] progress, _ in
@@ -322,16 +419,25 @@ private final class QuarkDownload: NSObject, WKDownloadDelegate {
     return [".quark.cn", ".uc.cn", ".alicdn.com", ".aliyuncs.com"].contains(where: { host.hasSuffix($0) })
   }
 
+  static func trustedDirectFile(_ url: URL) -> Bool {
+    url.scheme == "https" && url.user == nil && url.password == nil && url.port == nil &&
+      url.host == "kw-lv.kuwo.cn" && url.pathExtension.lowercased() == "mp3"
+  }
+
+  private func trustedSource(_ url: URL) -> Bool {
+    direct ? Self.trustedDirectFile(url) : Self.trustedFile(url)
+  }
+
   func download(_ download: WKDownload, willPerformHTTPRedirection response: HTTPURLResponse,
                 newRequest request: URLRequest, decisionHandler: @escaping (WKDownload.RedirectPolicy) -> Void) {
-    decisionHandler(request.url.map(Self.trustedFile) == true ? .allow : .cancel)
+    decisionHandler(request.url.map(trustedSource) == true ? .allow : .cancel)
   }
 
   func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                 suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
-    let ext = (suggestedFilename as NSString).pathExtension.lowercased()
+    let ext = direct ? "mp3" : (suggestedFilename as NSString).pathExtension.lowercased()
     guard !done, MusicDownloaderPlugin.audioExtensions.contains(ext),
-          response.url.map(Self.trustedFile) == true,
+          response.url.map(trustedSource) == true,
           (response as? HTTPURLResponse)?.statusCode == 200,
           response.expectedContentLength <= MusicDownloaderPlugin.maxBytes else {
       completionHandler(nil)

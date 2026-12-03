@@ -1519,7 +1519,6 @@ void _showMoreActions(BuildContext context, LumioAppState state) {
                           ListTile(
                             leading: const Icon(Icons.cloud_download_rounded),
                             title: const Text('从网络下载'),
-                            subtitle: const Text('歌曲宝歌词，无需夸克登录'),
                             onTap: () =>
                                 Navigator.pop(context, _LyricsSource.online),
                           ),

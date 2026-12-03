@@ -16,6 +16,7 @@ dependencies:
 flutter:
   assets:
     - assets/quark_download.js
+    - assets/song_download.js
   plugin:
     platforms:
       android:

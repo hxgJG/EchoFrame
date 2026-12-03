@@ -102,7 +102,7 @@ class MediaItem {
     required this.kind,
     required this.title,
     required this.artist,
-    required this.album,
+    required String album,
     required this.duration,
     required this.path,
     required this.folder,
@@ -129,7 +129,7 @@ class MediaItem {
     this.gequbaoId,
     this.availability = 'available',
     this.backupIdentity = const {},
-  });
+  }) : storedAlbum = album;
 
   factory MediaItem.fromJson(Map<String, Object?> json) {
     final lyrics = _asList(json['lyrics'])
@@ -197,7 +197,10 @@ class MediaItem {
   final MediaKind kind;
   final String title;
   final String artist;
-  final String album;
+  // Keep the legacy value for saved lyric matches and undo records.
+  final String storedAlbum;
+  String get album =>
+      gequbaoId != null && storedAlbum == '歌曲宝' ? '未知专辑' : storedAlbum;
   final Duration duration;
   final String path;
   final String folder;
@@ -280,7 +283,7 @@ class MediaItem {
       kind: kind ?? this.kind,
       title: title ?? this.title,
       artist: artist ?? this.artist,
-      album: album ?? this.album,
+      album: album ?? storedAlbum,
       duration: duration ?? this.duration,
       path: path ?? this.path,
       folder: folder ?? this.folder,
@@ -323,7 +326,7 @@ class MediaItem {
       'kind': kind.name,
       'title': title,
       'artist': artist,
-      'album': album,
+      'album': storedAlbum,
       'durationMs': duration.inMilliseconds,
       'path': path,
       'folder': folder,

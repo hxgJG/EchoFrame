@@ -199,7 +199,14 @@ class ReceivedTransferStore {
         final existing = _receipts[job];
         if (existing != null) {
           // Resume preserves the original conflict baseline and user choices.
-          return _recover(existing);
+          if (existing.stage != ReceivedTransferStage.ready ||
+              existing.resource.kind != TransferResourceKind.audio ||
+              await FileSystemEntity.type(_final(existing).path,
+                      followLinks: false) !=
+                  FileSystemEntityType.notFound) {
+            return _recover(existing);
+          }
+          await _forgetReceipt(existing);
         }
         if (_receipts.length >= TransferLimits.retainedJobs) {
           throw const TransferException(
@@ -217,13 +224,20 @@ class ReceivedTransferStore {
             stage: ReceivedTransferStage.downloading);
         // Reuse only verified same-content media of the same format. Metadata is
         // kept on this receipt so a later import can independently resolve conflicts.
-        for (final previous in _receipts.values) {
+        for (final previous in _receipts.values.toList()) {
           if (previous.stage != ReceivedTransferStage.ready ||
               previous.resource.kind != resource.kind ||
               previous.resource.extension != resource.extension ||
               previous.resource.byteLength != resource.byteLength ||
               previous.resource.sha256Digest != resource.sha256Digest) continue;
-          await _verify(_final(previous), resource);
+          final file = _final(previous);
+          if (resource.kind == TransferResourceKind.audio &&
+              await FileSystemEntity.type(file.path, followLinks: false) ==
+                  FileSystemEntityType.notFound) {
+            await _forgetReceipt(previous);
+            continue;
+          }
+          await _verify(file, resource);
           receipt = receipt._copy(
               localId: previous.localId,
               offset: resource.byteLength,
@@ -290,6 +304,38 @@ class ReceivedTransferStore {
         await _save(receipt);
         return _publish(receipt);
       });
+
+  Future<void> deleteReceivedAudio(String name,
+          {required String expectedPath}) =>
+      _serial(() async {
+        await _checkRoot();
+        if (!RegExp(r'^[a-f0-9]{32}\.[a-z0-9]{1,8}$').hasMatch(name)) {
+          invalidTransferMessage();
+        }
+        final file = File('${_received.path}/$name');
+        if (file.path != expectedPath) _corrupt();
+        await _requireFile(file.path);
+        await file.delete();
+        for (final receipt in _receipts.values.toList()) {
+          if (receipt.resource.kind != TransferResourceKind.audio ||
+              receipt.stage != ReceivedTransferStage.ready ||
+              _final(receipt).path != file.path) continue;
+          try {
+            await _forgetReceipt(receipt);
+          } on FileSystemException {
+            // The file is already gone. A future receive can retry journal cleanup.
+          } on TransferException {
+            // Do not follow unexpected journal links after deleting the audio.
+          }
+        }
+      });
+
+  Future<void> _forgetReceipt(ReceivedTransferReceipt receipt) async {
+    final journal = _journal(receipt);
+    await _requireFile(journal.path, allowMissing: true);
+    if (await journal.exists()) await journal.delete();
+    _receipts.remove(receipt.jobId);
+  }
 
   Future<ReceivedTransferReceipt> recover(String jobId) => _serial(() async {
         await _checkRoot();

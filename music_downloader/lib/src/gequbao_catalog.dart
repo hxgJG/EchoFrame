@@ -50,16 +50,15 @@ class GequbaoCatalog {
     return songs.values.toList(growable: false);
   }
 
-  Future<Uri> shareFor(GequbaoSong song) async {
+  Future<Uri> downloadEntryFor(GequbaoSong song) async {
     final detailUrl = _songUrl(song);
     final page = await _page(detailUrl);
-    // Match the extension's download control and shareFromDownload rules.
-    final href = page.querySelector('a#btn-download-mp3')?.attributes['href'];
-    final share = _parseShare(href, detailUrl);
-    if (share == null) {
-      throw const FormatException('这首歌没有可识别的夸克网盘下载链接。');
+    final button = page.querySelector('a#btn-download-mp3');
+    if (button == null) {
+      throw const FormatException('这首歌暂时没有可用的下载入口。');
     }
-    return share;
+    // A button without a share link may prepare a direct download in the page.
+    return _parseShare(button.attributes['href'], detailUrl) ?? detailUrl;
   }
 
   Future<String> lyricsFor(GequbaoSong song) async {
@@ -70,14 +69,14 @@ class GequbaoCatalog {
         .replaceAll(RegExp(r'</p\s*>', caseSensitive: false), '\n');
     final text =
         lines == null ? '' : html.parseFragment(lines).text?.trim() ?? '';
-    if (text.isEmpty) throw const FormatException('歌曲宝没有提供歌词。');
+    if (text.isEmpty) throw const FormatException('这首歌暂无可下载的歌词。');
     return text;
   }
 
   static Uri _songUrl(GequbaoSong song) {
     final path = '/music/${song.id}';
     if (!_songPath.hasMatch(path) || song.id.endsWith('/')) {
-      throw const FormatException('歌曲编号无效。');
+      throw const FormatException('歌曲信息无效，请重新搜索。');
     }
     return _origin.resolve(path);
   }
@@ -119,16 +118,20 @@ class GequbaoCatalog {
       await for (final chunk in response.stream) {
         if (response.statusCode != 200) break;
         if (bytes.length + chunk.length > _maxPageBytes) {
-          throw const FormatException('歌曲宝页面过大，请缩小搜索范围。');
+          throw const FormatException('返回的内容过多，请缩小搜索范围。');
         }
         bytes.add(chunk);
       }
       if (response.statusCode != 200) {
-        throw HttpException('歌曲宝暂不可用（HTTP ${response.statusCode}）。');
+        throw const HttpException('在线服务暂不可用，请稍后重试。');
       }
-      return html.parse(utf8.decode(bytes.takeBytes()));
+      try {
+        return html.parse(utf8.decode(bytes.takeBytes()));
+      } on FormatException {
+        throw const FormatException('无法读取在线内容，请稍后重试。');
+      }
     } on http.RequestAbortedException {
-      throw const HttpException('歌曲宝响应超时，请重试。');
+      throw const HttpException('请求超时，请重试。');
     } finally {
       timer.cancel();
     }

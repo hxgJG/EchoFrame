@@ -32,7 +32,7 @@ String lyricStateSignature(MediaItem item) => jsonEncode([
       item.hasCustomLyrics,
       item.title,
       item.artist,
-      item.album
+      item.storedAlbum
     ]);
 
 List<Map<String, String>> rememberLyricAlias(MediaItem item,
@@ -281,7 +281,7 @@ class LyricLibraryEntry {
   MediaItem apply(MediaItem item, {bool replaceLyrics = true}) => item.copyWith(
       title: syncMetadata && _useful(title) ? title : item.title,
       artist: syncMetadata && _useful(artist) ? artist : item.artist,
-      album: syncMetadata && _useful(album) ? album : item.album,
+      album: syncMetadata && _useful(album) ? album : item.storedAlbum,
       lyricMatchAliases: syncMetadata
           ? rememberLyricAlias(item.copyWith(lyricMatchAliases: [
               ...item.lyricMatchAliases,

@@ -7,6 +7,7 @@ extension LyricLibraryState on LumioAppState {
       _lyricLibraryBusy ||
       _isExportingLyrics ||
       _isScanningLibrary ||
+      _isDeletingSongFile ||
       !_lyricLibraryReady;
   bool get lyricPackageSupported => LyricPackageRepository.supported;
   Future<MediaLibraryScanResult> _fingerprintLyricScan(
@@ -187,7 +188,17 @@ extension LyricLibraryState on LumioAppState {
     });
   }
 
-  String _onlineLyricSource(String songId) => '歌曲宝 · $songId';
+  static const _onlineLyricSourcePrefix = '歌曲宝 · ';
+
+  String _onlineLyricSource(String songId) =>
+      '$_onlineLyricSourcePrefix$songId';
+
+  String lyricEntrySourceLabel(LyricLibraryEntry entry) => entry.source
+              .startsWith(_onlineLyricSourcePrefix) &&
+          RegExp(r'^\d+$')
+              .hasMatch(entry.source.substring(_onlineLyricSourcePrefix.length))
+      ? '在线下载'
+      : entry.source;
 
   Future<String> saveOnlineLyrics({
     required String songId,
@@ -197,7 +208,7 @@ extension LyricLibraryState on LumioAppState {
     String? mediaId,
   }) {
     final lines = parseLrc(lyricsText);
-    if (lines.isEmpty) throw const FormatException('歌曲宝没有提供带时间标签的歌词。');
+    if (lines.isEmpty) throw const FormatException('这首歌暂无带时间标签的歌词。');
     final source = _onlineLyricSource(songId);
     final entry = LyricLibraryEntry.fromJson({
       'title': title,
@@ -297,7 +308,7 @@ extension LyricLibraryState on LumioAppState {
                 'hasCustomLyrics': item.hasCustomLyrics,
                 'title': item.title,
                 'artist': item.artist,
-                'album': item.album,
+                'album': item.storedAlbum,
                 'aliases': item.lyricMatchAliases,
               },
         'after': lyricStateSignature(updated),
@@ -389,7 +400,7 @@ extension LyricLibraryState on LumioAppState {
               lyricTiming: item.lyricTiming,
               title: item.title,
               artist: item.artist,
-              album: item.album,
+              album: item.storedAlbum,
               lyricMatchAliases: item.lyricMatchAliases,
               hasCustomLyrics: item.hasCustomLyrics));
         }

@@ -73,6 +73,7 @@ private data class PendingMediaFileOperation(
     val title: String,
     val artist: String,
     val album: String,
+    val expectedPath: String,
     val result: MethodChannel.Result,
 )
 
@@ -99,6 +100,7 @@ class MainActivity : FlutterActivity() {
     private var pendingPlaybackResult: MethodChannel.Result? = null
     private var pendingPlaybackArguments: Any? = null
     private val fileOperationRequestCode = 2410
+    private val legacyDeletePermissionRequestCode = 2411
     private val lyricsPickerRequestCode = 2411
     private val lyricsExportRequestCode = 2412
     private var pendingLyricsExport: PendingLyricsExport? = null
@@ -536,9 +538,13 @@ class MainActivity : FlutterActivity() {
         val title = values["title"]?.toString()?.trim().orEmpty()
         val artist = values["artist"]?.toString()?.trim().orEmpty()
         val album = values["album"]?.toString()?.trim().orEmpty()
+        val expectedPath = values["expectedPath"] as? String ?: ""
         if (
             mediaIds.isEmpty() ||
-            type !in setOf("rename", "move", "writeTags") ||
+            type !in setOf("rename", "move", "writeTags", "delete") ||
+            (type == "delete" && (mediaIds.size != 1 ||
+                !mediaIds.first().matches(Regex("android-audio-[0-9]+")) ||
+                !expectedPath.startsWith("/"))) ||
             (type == "rename" && (mediaIds.size != 1 || !isSafeDisplayName(displayName))) ||
             (type == "move" && !isSafeRelativePath(relativePath)) ||
             (type == "writeTags" && (
@@ -562,25 +568,46 @@ class MainActivity : FlutterActivity() {
             title = title,
             artist = artist,
             album = album,
+            expectedPath = expectedPath,
             result = result,
         )
+        if (type == "delete" && !matchesMediaStorePath(uris.single(), expectedPath)) {
+            result.success(fileOperationResult("failed", "歌曲文件不存在或位置已变化。"))
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             requestMediaStoreApproval(pending, uris)
             return
         }
+        if (type == "delete" && Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            pendingFileOperation = pending
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), legacyDeletePermissionRequestCode)
+            return
+        }
+        completeFileOperationOrRequestAccess(pending, uris)
+    }
+
+    private fun completeFileOperationOrRequestAccess(pending: PendingMediaFileOperation, uris: List<Uri>) {
+        val result = pending.result
         try {
             completeMediaFileOperation(pending, uris)
         } catch (error: RecoverableSecurityException) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                pendingFileOperation = pending
-                startIntentSenderForResult(
-                    error.userAction.actionIntent.intentSender,
-                    fileOperationRequestCode,
-                    null,
-                    0,
-                    0,
-                    0,
-                )
+                try {
+                    pendingFileOperation = pending
+                    startIntentSenderForResult(
+                        error.userAction.actionIntent.intentSender,
+                        fileOperationRequestCode,
+                        null,
+                        0,
+                        0,
+                        0,
+                    )
+                } catch (launchError: Exception) {
+                    pendingFileOperation = null
+                    result.success(fileOperationResult("failed", launchError.message ?: "无法启动系统文件授权。"))
+                }
             } else {
                 result.success(
                     fileOperationResult(
@@ -604,7 +631,11 @@ class MainActivity : FlutterActivity() {
         uris: List<Uri>,
     ) {
         try {
-            val pendingIntent = MediaStore.createWriteRequest(contentResolver, uris)
+            val pendingIntent = if (operation.type == "delete") {
+                MediaStore.createDeleteRequest(contentResolver, uris)
+            } else {
+                MediaStore.createWriteRequest(contentResolver, uris)
+            }
             pendingFileOperation = operation
             startIntentSenderForResult(
                 pendingIntent.intentSender,
@@ -629,6 +660,16 @@ class MainActivity : FlutterActivity() {
         operation: PendingMediaFileOperation,
         uris: List<Uri> = operation.mediaIds.mapNotNull(::mediaStoreUri),
     ) {
+        if (operation.type == "delete") {
+            val uri = uris.single()
+            if (matchesMediaStorePath(uri, operation.expectedPath) &&
+                contentResolver.delete(uri, null, null) > 0) {
+                finishDeletedSong(operation)
+            } else {
+                operation.result.success(fileOperationResult("failed", "没有删除歌曲文件。"))
+            }
+            return
+        }
         val affectedIds = mutableListOf<String>()
         operation.mediaIds.zip(uris).forEach { (mediaId, uri) ->
             val changed = when (operation.type) {
@@ -674,6 +715,34 @@ class MainActivity : FlutterActivity() {
             else -> "已移动 ${affectedIds.size} 个媒体文件。"
         }
         operation.result.success(fileOperationResult(status, message, affectedIds))
+    }
+
+    private fun matchesMediaStorePath(uri: Uri, path: String): Boolean = try {
+        contentResolver.query(uri, arrayOf(MediaStore.Audio.Media.DATA), null, null, null)?.use {
+            it.moveToFirst() && it.getString(0) == path
+        } ?: false
+    } catch (_: SecurityException) {
+        false
+    }
+
+    private fun finishDeletedSong(operation: PendingMediaFileOperation) {
+        // The file is already deleted. Snapshot cleanup must not turn success into failure.
+        runCatching {
+            val file = snapshotFile()
+            if (file.exists()) {
+                val root = JSONObject(file.readText())
+                val audio = root.optJSONArray("audioItems")
+                if (audio != null) {
+                    for (index in audio.length() - 1 downTo 0) {
+                        if (audio.optJSONObject(index)?.optString("id") == operation.mediaIds.single()) {
+                            audio.remove(index)
+                        }
+                    }
+                    file.writeText(root.toString())
+                }
+            }
+        }
+        operation.result.success(fileOperationResult("completed", "已永久删除歌曲文件。", operation.mediaIds))
     }
 
     private fun fileOperationResult(
@@ -877,6 +946,11 @@ class MainActivity : FlutterActivity() {
             operation.result.success(
                 fileOperationResult("cancelled", "已取消系统文件授权。"),
             )
+            return
+        }
+        if (operation.type == "delete" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // createDeleteRequest performs the deletion before delivering RESULT_OK.
+            finishDeletedSong(operation)
             return
         }
         try {
@@ -2110,6 +2184,16 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == legacyDeletePermissionRequestCode) {
+            val pending = pendingFileOperation ?: return
+            pendingFileOperation = null
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                completeFileOperationOrRequestAccess(pending, pending.mediaIds.mapNotNull(::mediaStoreUri))
+            } else {
+                pending.result.success(fileOperationResult("cancelled", "未授权删除文件。"))
+            }
+            return
+        }
         if (requestCode == playbackPermissionRequestCode) {
             val result = pendingPlaybackResult ?: return
             val arguments = pendingPlaybackArguments

@@ -273,7 +273,7 @@ class _LyricLibraryPageState extends State<LyricLibraryPage> {
                                                     width: 480,
                                                     child: SingleChildScrollView(
                                                         child: Text(
-                                                            '来源：${entry.source}\n单曲校准：${entry.offsetMs} ms\n\n${entry.lyrics.take(30).map((e) => e.text).join('\n')}'))),
+                                                            '来源：${state.lyricEntrySourceLabel(entry)}\n单曲校准：${entry.offsetMs} ms\n\n${entry.lyrics.take(30).map((e) => e.text).join('\n')}'))),
                                                 actions: [
                                                   TextButton(
                                                       onPressed: () =>

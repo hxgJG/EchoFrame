@@ -161,6 +161,7 @@ class LumioAppState extends ChangeNotifier {
   String? _desktopLyricsContentKey;
   DateTime? _desktopLyricsPublishedAt;
   bool _isScanningLibrary = false;
+  bool _isDeletingSongFile = false;
   bool _isExportingLyrics = false;
   bool _portableBackupBusy = false;
   bool _portableRestorePending = false;

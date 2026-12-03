@@ -65,6 +65,125 @@ extension MediaLibraryState on LumioAppState {
     );
   }
 
+  bool canDeleteSongFile(MediaItem item) {
+    if (item.kind != MediaKind.audio ||
+        !item.path.startsWith('/') ||
+        item.availability != 'available' ||
+        item.sourceId == portableMediaSource) {
+      return false;
+    }
+    if (item.sourceId == 'lumio-received') {
+      return (Platform.isAndroid || Platform.isIOS || Platform.isMacOS) &&
+          _receivedMedia.containsKey(item.id);
+    }
+    if (Platform.isIOS) return item.sourceId == 'ios-imported';
+    if (Platform.isAndroid) {
+      return RegExp(r'^android-audio-[0-9]+$').hasMatch(item.id);
+    }
+    return Platform.isMacOS && item.sourceId != null;
+  }
+
+  Future<MediaFileOperationResult> deleteSongFile(MediaItem confirmed) async {
+    const busy = MediaFileOperationResult(
+      status: MediaFileOperationStatus.failed,
+      message: '媒体库正在更新，请稍后重试。',
+    );
+    if (lyricLibraryBusy || _isUpdatingMediaSources) return busy;
+    final item = _findItem(confirmed.id);
+    if (item == null ||
+        item.path != confirmed.path ||
+        !canDeleteSongFile(item)) {
+      return const MediaFileOperationResult(
+        status: MediaFileOperationStatus.failed,
+        message: '歌曲文件位置或状态已变化，请重新选择。',
+      );
+    }
+    final transfer = _deviceTransfer;
+    final received = item.sourceId == 'lumio-received';
+    if (received &&
+        (transfer?.initializing == true || transfer?.receiving == true)) {
+      return busy;
+    }
+
+    _isDeletingSongFile = true;
+    try {
+      final MediaFileOperationResult result;
+      if (received) {
+        final store =
+            transfer?.store ?? await const PlatformTransferStorage().open();
+        final name = item.relativePath;
+        if (!_safeReceivedName(name) ||
+            'transfer-${name!.split('.').first}' != item.id) {
+          throw const FileSystemException('音频文件记录无效。');
+        }
+        await store.deleteReceivedAudio(name, expectedPath: item.path);
+        result = MediaFileOperationResult(
+          status: MediaFileOperationStatus.completed,
+          message: '已永久删除歌曲文件。',
+          affectedMediaIds: [item.id],
+        );
+      } else {
+        result = await _mediaLibraryRepository.performFileOperation(
+          MediaFileOperationRequest.delete(
+              mediaId: item.id, expectedPath: item.path),
+        );
+      }
+      if (result.didChangeFiles && result.affectedMediaIds.contains(item.id)) {
+        _forgetDeletedSong(item);
+        _libraryStatusMessage = result.message;
+        _saveState(partitions: const {
+          AppStoragePartition.library,
+          AppStoragePartition.session,
+          AppStoragePartition.playlists,
+        });
+      }
+      return result;
+    } catch (error) {
+      return MediaFileOperationResult(
+        status: MediaFileOperationStatus.failed,
+        message:
+            '无法删除歌曲文件：${error is FileSystemException ? error.message : error}',
+      );
+    } finally {
+      _isDeletingSongFile = false;
+      _notify();
+    }
+  }
+
+  void _forgetDeletedSong(MediaItem item) {
+    final id = item.id;
+    final wasCurrent = _currentItem?.id == id;
+    if (wasCurrent) {
+      _playbackStartRevision++;
+      _interruptionController.cancelPendingResume();
+      _stopPlayback();
+      _playbackNeedsReload = true;
+      _playbackError = null;
+    }
+    _audioItems = visibleMediaItems(_audioItems, {id});
+    _hiddenMediaIds.remove(id);
+    _queueIds = _queueIds.where((entry) => entry != id).toList();
+    _playlists = _playlists.map((playlist) {
+      if (!playlist.mediaIds.contains(id)) return playlist;
+      return playlist.copyWith(
+        mediaIds: playlist.mediaIds.where((entry) => entry != id).toList(),
+        updatedAt: DateTime.now(),
+      );
+    }).toList();
+    _receivedMedia.remove(id);
+    _receivedDigests.remove(id);
+    _appliedTransfers.removeWhere((_, localId) => 'transfer-$localId' == id);
+    _lyricFingerprints.remove(item.path);
+    if (_lastAudioItemId == id) {
+      _lastAudioItemId = null;
+      _lastAudioPosition = Duration.zero;
+    }
+    if (wasCurrent) {
+      _currentItem = _audioItems.firstOrNull ?? _videoItems.firstOrNull;
+    }
+    _syncNativeQueue();
+  }
+
   Future<void> restoreHiddenMedia() async {
     if (_hiddenMediaIds.isEmpty) {
       return;
@@ -167,7 +286,7 @@ extension MediaLibraryState on LumioAppState {
   }
 
   Future<void> scanMediaLibrary() async {
-    if (_isScanningLibrary || _lyricLibraryBusy) {
+    if (_isScanningLibrary || _lyricLibraryBusy || _isDeletingSongFile) {
       return;
     }
     _isScanningLibrary = true;
@@ -212,6 +331,7 @@ extension MediaLibraryState on LumioAppState {
     final fileImport = _platformCapabilities.supportsFileImport;
     if ((!fileImport && !_platformCapabilities.supportsFolderPicker) ||
         _isUpdatingMediaSources ||
+        _isDeletingSongFile ||
         _isScanningLibrary ||
         (fileImport && !_lyricLibraryReady)) {
       return;
@@ -241,7 +361,7 @@ extension MediaLibraryState on LumioAppState {
   }
 
   Future<void> removeMediaSource(MediaSource source) async {
-    if (_isUpdatingMediaSources) {
+    if (_isUpdatingMediaSources || _isDeletingSongFile) {
       return;
     }
     _isUpdatingMediaSources = true;
@@ -313,6 +433,12 @@ extension MediaLibraryState on LumioAppState {
   Future<MediaFileOperationResult> _performFileOperation(
     MediaFileOperationRequest request,
   ) async {
+    if (_isDeletingSongFile) {
+      return const MediaFileOperationResult(
+        status: MediaFileOperationStatus.failed,
+        message: '正在删除歌曲文件，请稍后重试。',
+      );
+    }
     final result = await _mediaLibraryRepository.performFileOperation(request);
     _libraryStatusMessage = result.message;
     if (result.didChangeFiles) {

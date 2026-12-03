@@ -161,7 +161,7 @@ extension DeviceTransferState on LumioAppState {
       kind: MediaKind.audio,
       title: title.trim().isEmpty ? '在线歌曲' : title.trim(),
       artist: artist.trim().isEmpty ? '未知艺术家' : artist.trim(),
-      album: '歌曲宝',
+      album: '未知专辑',
       duration: duration,
       path: target.path,
       folder: '在线下载',

@@ -1,0 +1,435 @@
+part of '../music_downloader.dart';
+
+enum MusicResultLayout { list, grid }
+
+class MusicResultLayoutToggle extends StatelessWidget {
+  const MusicResultLayoutToggle(
+      {super.key, required this.value, required this.onChanged});
+
+  final MusicResultLayout value;
+  final ValueChanged<MusicResultLayout> onChanged;
+
+  @override
+  Widget build(BuildContext context) => SegmentedButton<MusicResultLayout>(
+        segments: const [
+          ButtonSegment(
+              value: MusicResultLayout.list,
+              label: Text('列表'),
+              icon: Icon(Icons.view_list_rounded)),
+          ButtonSegment(
+              value: MusicResultLayout.grid,
+              label: Text('网格'),
+              icon: Icon(Icons.grid_view_rounded)),
+        ],
+        selected: {value},
+        showSelectedIcon: false,
+        onSelectionChanged: (selected) => onChanged(selected.single),
+      );
+}
+
+SliverGridDelegate musicResultGridDelegate(BuildContext context, double width) {
+  const gap = 12.0;
+  final columns = width < 288 ? 1 : ((width + gap) / 180).floor().clamp(2, 5);
+  final tileWidth = (width - (columns - 1) * gap) / columns;
+  final textScaler = MediaQuery.textScalerOf(context);
+  final textTheme = Theme.of(context).textTheme;
+  final titleHeight =
+      textScaler.scale(textTheme.titleSmall?.fontSize ?? 14) * 1.5;
+  final artistHeight =
+      textScaler.scale(textTheme.bodySmall?.fontSize ?? 12) * 1.5;
+  return SliverGridDelegateWithFixedCrossAxisCount(
+    crossAxisCount: columns,
+    mainAxisExtent: tileWidth + titleHeight + artistHeight + 68,
+    mainAxisSpacing: gap,
+    crossAxisSpacing: gap,
+  );
+}
+
+enum _DownloadKind { song, lyrics }
+
+/// A sliver for embedding online results below the host's own results.
+class OnlineMusicResults extends StatefulWidget {
+  const OnlineMusicResults({
+    super.key,
+    required this.keyword,
+    required this.layout,
+    this.importSong,
+    required this.saveLyrics,
+  });
+
+  final String keyword;
+  final MusicResultLayout layout;
+  final ImportDownloadedSong? importSong;
+  final SaveDownloadedLyrics saveLyrics;
+
+  @override
+  State<OnlineMusicResults> createState() => _OnlineMusicResultsState();
+}
+
+class _OnlineMusicResultsState extends State<OnlineMusicResults> {
+  final _catalog = GequbaoCatalog();
+  static const _access = QuarkAccessService();
+  Timer? _debounce;
+  var _searchToken = 0;
+  var _searching = false;
+  List<GequbaoSong> _songs = const [];
+  String? _searchError;
+  String? _downloadStatus;
+
+  bool get _canDownloadSong => widget.importSong != null && _access.isAvailable;
+
+  @override
+  void initState() {
+    super.initState();
+    _queueSearch();
+  }
+
+  @override
+  void didUpdateWidget(covariant OnlineMusicResults oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.keyword != widget.keyword) _queueSearch();
+  }
+
+  void _queueSearch() {
+    _debounce?.cancel();
+    final token = ++_searchToken;
+    final keyword = widget.keyword.trim();
+    _songs = const [];
+    _searchError = null;
+    _searching = keyword.isNotEmpty;
+    if (_searching) {
+      _debounce = Timer(
+          const Duration(milliseconds: 450), () => _search(keyword, token));
+    }
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _catalog.close();
+    super.dispose();
+  }
+
+  Future<void> _search(String keyword, int token) async {
+    try {
+      final songs = await _catalog.search(keyword);
+      if (mounted && token == _searchToken) {
+        setState(() {
+          _songs = songs;
+          _searching = false;
+        });
+      }
+    } catch (error) {
+      if (mounted && token == _searchToken) {
+        setState(() {
+          _searchError = _failureDetail(error, '请检查网络后重试。');
+          _searching = false;
+        });
+      }
+    }
+  }
+
+  static String _failureDetail(Object error, String fallback) =>
+      switch (error) {
+        FormatException(:final message) => message,
+        HttpException(:final message) => message,
+        _ => fallback,
+      };
+
+  Future<void> _download(GequbaoSong song, _DownloadKind kind) async {
+    if (_downloadStatus != null) return;
+    final isLyrics = kind == _DownloadKind.lyrics;
+    final label = isLyrics ? '歌词下载' : '歌曲下载';
+    final saveLyrics = widget.saveLyrics;
+    final importSong = widget.importSong;
+    setState(() =>
+        _downloadStatus = '${isLyrics ? '正在下载歌词' : '正在下载歌曲'} · ${song.title}');
+    QuarkDownload? download;
+    try {
+      final String message;
+      if (isLyrics) {
+        final lyrics = await _catalog.lyricsFor(song);
+        if (!mounted) return;
+        message = await saveLyrics(song, lyrics);
+      } else {
+        final entry = await _catalog.downloadEntryFor(song);
+        if (!mounted || importSong == null) return;
+        download = await _access.download(entry);
+        if (download == null) return;
+        message = await importSong(song, download);
+      }
+      _showMessage(message);
+    } on PlatformException catch (error) {
+      _showMessage('$label失败：${error.message ?? '请重试。'}');
+    } on StateError catch (error) {
+      _showMessage('$label失败：${error.message}');
+    } catch (error) {
+      _showMessage('$label失败：${_failureDetail(error, '请检查网络或稍后重试。')}');
+    } finally {
+      try {
+        await download?.file.delete();
+      } on FileSystemException {
+        // 临时文件可能已被系统清理。
+      }
+      if (mounted) setState(() => _downloadStatus = null);
+    }
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final status = _downloadStatus;
+    if (widget.keyword.isEmpty && status == null)
+      return const SliverToBoxAdapter();
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 20, bottom: 8),
+            child: Row(
+              children: [
+                Expanded(
+                    child: Text('网络结果',
+                        style: Theme.of(context).textTheme.titleLarge)),
+                if (_songs.isNotEmpty)
+                  Text('${_songs.length} 首',
+                      style: Theme.of(context).textTheme.bodySmall),
+              ],
+            ),
+          ),
+        ),
+        if (status != null)
+          SliverToBoxAdapter(
+              child: _OnlineStatus(message: status, loading: true)),
+        if (_searching)
+          const SliverToBoxAdapter(
+              child: _OnlineStatus(message: '正在搜索歌曲…', loading: true))
+        else if (_searchError case final error?)
+          SliverToBoxAdapter(
+            child: _OnlineStatus(
+              message: '搜索失败，$error',
+              onRetry: () {
+                setState(() {
+                  _searching = true;
+                  _searchError = null;
+                });
+                _search(widget.keyword.trim(), ++_searchToken);
+              },
+            ),
+          )
+        else if (_songs.isEmpty && widget.keyword.isNotEmpty)
+          const SliverToBoxAdapter(
+              child: _OnlineStatus(message: '没有找到匹配的歌曲。试试其他歌名或歌手。'))
+        else if (widget.layout == MusicResultLayout.grid)
+          SliverLayoutBuilder(
+            builder: (context, constraints) => SliverGrid.builder(
+              gridDelegate:
+                  musicResultGridDelegate(context, constraints.crossAxisExtent),
+              itemCount: _songs.length,
+              itemBuilder: (context, index) =>
+                  _result(_songs[index], grid: true),
+            ),
+          )
+        else
+          SliverList.separated(
+            itemCount: _songs.length,
+            itemBuilder: (context, index) =>
+                _result(_songs[index], grid: false),
+            separatorBuilder: (context, index) => const Divider(height: 1),
+          ),
+      ],
+    );
+  }
+
+  Widget _result(GequbaoSong song, {required bool grid}) => _SongResult(
+        title: song.title,
+        artist: song.artist.isEmpty ? '未知艺术家' : song.artist,
+        grid: grid,
+        showSongAction: _canDownloadSong,
+        onSong: _downloadStatus == null
+            ? () => _download(song, _DownloadKind.song)
+            : null,
+        onLyrics: _downloadStatus == null
+            ? () => _download(song, _DownloadKind.lyrics)
+            : null,
+      );
+}
+
+class _SongResult extends StatelessWidget {
+  const _SongResult({
+    required this.title,
+    required this.artist,
+    required this.grid,
+    required this.showSongAction,
+    required this.onSong,
+    required this.onLyrics,
+  });
+
+  final String title;
+  final String artist;
+  final bool grid;
+  final bool showSongAction;
+  final VoidCallback? onSong;
+  final VoidCallback? onLyrics;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final titleText = Text(title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: grid ? theme.textTheme.titleSmall : theme.textTheme.titleMedium);
+    final artistText = Text(artist,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: (grid ? theme.textTheme.bodySmall : theme.textTheme.bodyMedium)
+            ?.copyWith(color: colors.onSurfaceVariant));
+    final artwork = _TrackArtwork(tone: Object.hash(title, artist) % 3);
+    final actions = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (showSongAction)
+          IconButton.filledTonal(
+              onPressed: onSong,
+              tooltip: '下载歌曲',
+              icon: const Icon(Icons.download_rounded)),
+        IconButton(
+            onPressed: onLyrics,
+            tooltip: '下载歌词',
+            icon: const Icon(Icons.lyrics_outlined)),
+      ],
+    );
+    if (!grid) {
+      return ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        leading: SizedBox.square(dimension: 46, child: artwork),
+        title: titleText,
+        subtitle: artistText,
+        trailing: actions,
+      );
+    }
+    return Material(
+      color: colors.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.55)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AspectRatio(aspectRatio: 1, child: artwork),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [titleText, artistText]),
+          ),
+          const Spacer(),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 4), child: actions),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TrackArtwork extends StatelessWidget {
+  const _TrackArtwork({required this.tone});
+
+  final int tone;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final (sleeve, record) = switch (tone) {
+      0 => (colors.primaryContainer, colors.onPrimaryContainer),
+      1 => (colors.tertiaryContainer, colors.onTertiaryContainer),
+      _ => (colors.secondaryContainer, colors.onSecondaryContainer),
+    };
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: ColoredBox(
+          color: sleeve,
+          child: CustomPaint(painter: _RecordPainter(sleeve, record))),
+    );
+  }
+}
+
+class _RecordPainter extends CustomPainter {
+  const _RecordPainter(this.sleeve, this.record);
+
+  final Color sleeve;
+  final Color record;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final radius = size.shortestSide * 0.38;
+    final center = Offset(size.width * 0.59, size.height * 0.59);
+    final paint = Paint()..color = record.withValues(alpha: 0.88);
+    canvas.drawCircle(center, radius, paint);
+    paint
+      ..color = sleeve.withValues(alpha: 0.35)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    for (final groove in [0.55, 0.72, 0.87]) {
+      canvas.drawCircle(center, radius * groove, paint);
+    }
+    paint
+      ..style = PaintingStyle.fill
+      ..color = sleeve;
+    canvas.drawCircle(center, radius * 0.30, paint);
+    paint.color = record;
+    canvas.drawCircle(center, radius * 0.075, paint);
+  }
+
+  @override
+  bool shouldRepaint(_RecordPainter oldDelegate) =>
+      sleeve != oldDelegate.sleeve || record != oldDelegate.record;
+}
+
+class _OnlineStatus extends StatelessWidget {
+  const _OnlineStatus(
+      {required this.message, this.loading = false, this.onRetry});
+
+  final String message;
+  final bool loading;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(8)),
+      child: Row(
+        children: [
+          if (loading) ...[
+            const SizedBox.square(
+                dimension: 16,
+                child: CircularProgressIndicator(strokeWidth: 2)),
+            const SizedBox(width: 12),
+          ],
+          Expanded(
+              child: Semantics(
+                  liveRegion: true,
+                  child: Text(message, style: theme.textTheme.bodyMedium))),
+          if (onRetry case final retry?)
+            TextButton(onPressed: retry, child: const Text('重试')),
+        ],
+      ),
+    );
+  }
+}

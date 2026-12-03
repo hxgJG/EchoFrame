@@ -24,7 +24,7 @@ extension PersistenceState on LumioAppState {
   }
 
   Future<void> restoreLatestBackup() async {
-    if (_lyricLibraryBusy || _isScanningLibrary) return;
+    if (_lyricLibraryBusy || _isScanningLibrary || _isDeletingSongFile) return;
     final restored = await _appStorageRepository.restoreLatestBackup();
     if (restored != null &&
         platformCapabilities.supportsSubtitleEditing &&

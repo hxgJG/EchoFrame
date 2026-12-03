@@ -19,8 +19,10 @@ class QuarkAccessService {
       Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
 
   Future<QuarkDownload?> download(Uri url) async {
+    final asset =
+        url.host == 'pan.quark.cn' ? 'quark_download' : 'song_download';
     final script = await rootBundle.loadString(
-      'packages/music_downloader/assets/quark_download.js',
+      'packages/music_downloader/assets/$asset.js',
     );
     final values = await _channel.invokeMapMethod<String, Object?>('download', {
       'url': url.toString(),

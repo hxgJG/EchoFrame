@@ -47,6 +47,45 @@ void main() {
     expect(fresh.receipts.single.indexed, true);
   });
 
+  test('删除接收的音频会清除共享记录，同一资源可重新接收', () async {
+    final resource = transferResource();
+    final ready = await complete(resource);
+    final shared = await prepare(transferResource());
+    expect(shared.localId, ready.localId);
+    final file = await store.verifiedFile(ready.jobId);
+    final name = file.uri.pathSegments.last;
+    final unrelated =
+        await File('${root.path}/unrelated.mp3').writeAsBytes([4]);
+
+    await expectLater(
+        store.deleteReceivedAudio(name, expectedPath: unrelated.path),
+        throwsA(isA<TransferException>()));
+    expect(await file.exists(), isTrue);
+    expect(store.receipts.length, 2);
+
+    await store.deleteReceivedAudio(name, expectedPath: file.path);
+    expect(await file.exists(), isFalse);
+    expect(await unrelated.readAsBytes(), [4]);
+    final fresh = ReceivedTransferStore(root);
+    await fresh.initialize();
+    expect(fresh.receipts, isEmpty);
+    final restarted =
+        await fresh.prepare(peerDigest: transferPeerDigest, resource: resource);
+    expect(restarted.stage, ReceivedTransferStage.downloading);
+    expect(restarted.localId, isNot(ready.localId));
+  });
+
+  test('删除音频拒绝符号链接，保留链接及其目标', () async {
+    final name = '${newTransferId()}.mp3';
+    final target = await File('${root.path}/unrelated.mp3').writeAsBytes([4]);
+    final link = await Link('${root.path}/received/$name').create(target.path);
+
+    await expectLater(store.deleteReceivedAudio(name, expectedPath: link.path),
+        throwsA(isA<TransferException>()));
+    expect(await link.exists(), isTrue);
+    expect(await target.readAsBytes(), [4]);
+  });
+
   test('写入偏移必须连续，拒绝超长块和整文件越界', () async {
     final job = await prepare();
     await expectLater(store.append(job.jobId, offset: 1, bytes: [1]),

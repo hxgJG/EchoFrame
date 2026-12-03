@@ -1,4 +1,4 @@
-enum MediaFileOperationType { rename, move, writeTags }
+enum MediaFileOperationType { rename, move, writeTags, delete }
 
 enum MediaFileOperationStatus { completed, cancelled, failed, unsupported }
 
@@ -43,6 +43,7 @@ class MediaFileOperationRequest {
     this.title,
     this.artist,
     this.album,
+    this.expectedPath,
   });
 
   factory MediaFileOperationRequest.rename({
@@ -82,6 +83,17 @@ class MediaFileOperationRequest {
     );
   }
 
+  factory MediaFileOperationRequest.delete({
+    required String mediaId,
+    required String expectedPath,
+  }) {
+    return MediaFileOperationRequest._(
+      type: MediaFileOperationType.delete,
+      mediaIds: <String>[mediaId],
+      expectedPath: expectedPath,
+    );
+  }
+
   final MediaFileOperationType type;
   final List<String> mediaIds;
   final String? displayName;
@@ -89,6 +101,7 @@ class MediaFileOperationRequest {
   final String? title;
   final String? artist;
   final String? album;
+  final String? expectedPath;
 
   bool get requiresConfirmation => true;
 
@@ -102,6 +115,7 @@ class MediaFileOperationRequest {
       if (title != null) 'title': title!.trim(),
       if (artist != null) 'artist': artist!.trim(),
       if (album != null) 'album': album!.trim(),
+      if (expectedPath != null) 'expectedPath': expectedPath,
     };
   }
 
@@ -121,6 +135,8 @@ class MediaFileOperationRequest {
       MediaFileOperationType.rename =>
         mediaIds.length == 1 && _isSafeDisplayName(displayName),
       MediaFileOperationType.move => normalizedRelativePath != null,
+      MediaFileOperationType.delete =>
+        mediaIds.length == 1 && expectedPath?.startsWith('/') == true,
       MediaFileOperationType.writeTags => mediaIds.length == 1 &&
           <String?>[title, artist, album]
               .any((value) => value?.trim().isNotEmpty == true),

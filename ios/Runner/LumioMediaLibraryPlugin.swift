@@ -1,4 +1,5 @@
 import AVFoundation
+import Darwin
 import Flutter
 import UIKit
 import UniformTypeIdentifiers
@@ -64,6 +65,11 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDe
       queue.async { [weak self] in
         guard let self else { return }
         self.scan(arguments: call.arguments, result: result)
+      }
+    case "performFileOperation":
+      queue.async { [weak self] in
+        guard let self else { return }
+        self.finish(result, value: self.deleteImportedSong(arguments: call.arguments))
       }
     case "loadArtwork":
       queue.async { [weak self] in
@@ -409,6 +415,35 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDe
       "videoItems": videoItems,
     ]
     finish(result, value: payload)
+  }
+
+  private func deleteImportedSong(arguments: Any?) -> [String: Any] {
+    let unavailable = ["status": "failed", "message": "导入的歌曲文件不存在或位置已变化。"]
+    guard let values = arguments as? [String: Any], values["type"] as? String == "delete",
+          let ids = values["mediaIds"] as? [String], ids.count == 1, let id = ids.first,
+          let path = values["expectedPath"] as? String else { return unavailable }
+    let directory = mediaDirectory
+    do {
+      let files = try FileManager.default.contentsOfDirectory(
+        at: directory,
+        includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+        options: [.skipsHiddenFiles]
+      )
+      guard let file = files.first(where: {
+        $0.path == path && Self.audioExtensions.contains($0.pathExtension.lowercased()) &&
+          "ios-audio-\(stableKey($0.lastPathComponent))" == id
+      }) else { return unavailable }
+      let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+      guard info.isRegularFile == true, info.isSymbolicLink == false,
+            file.resolvingSymlinksInPath().deletingLastPathComponent().path ==
+              directory.resolvingSymlinksInPath().path else { return unavailable }
+      guard unlink(file.path) == 0 else {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+      }
+      return ["status": "completed", "message": "已永久删除忆光中的歌曲副本。", "affectedMediaIds": [id]]
+    } catch {
+      return ["status": "failed", "message": "无法删除歌曲文件：\(error.localizedDescription)"]
+    }
   }
 
   private func makeItem(url: URL, kind: String) -> [String: Any]? {

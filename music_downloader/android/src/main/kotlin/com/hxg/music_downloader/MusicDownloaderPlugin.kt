@@ -16,6 +16,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceError
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -27,12 +28,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 import kotlin.concurrent.thread
 import org.json.JSONObject
+import org.json.JSONTokener
 
 class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandler {
     private val maxBytes = 256L * 1024 * 1024
     private val audioExtensions = setOf("mp3", "flac", "m4a", "aac", "wav", "ogg", "opus", "aiff", "alac")
     private val pageHosts = setOf("pan.quark.cn", "uop.quark.cn", "account.quark.cn")
     private val sharePath = Regex("/s/[A-Za-z0-9]+/?")
+    private val songPath = Regex("/music/[0-9]+/?")
+    private val songHosts = setOf("www.gequbao.com", "gequbao.com")
     private val main = Handler(Looper.getMainLooper())
     private var channel: MethodChannel? = null
     private var activity: Activity? = null
@@ -70,17 +74,20 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
         }
         val current = activity
         if (current == null) {
-            result.error("unavailable", "无法启动夸克下载。", null)
+            result.error("unavailable", "无法开始下载。", null)
             return
         }
         val url = Uri.parse(call.argument<String>("url").orEmpty())
         val script = call.argument<String>("script").orEmpty()
-        if (!trustedPage(url) || url.host != "pan.quark.cn" || !sharePath.matches(url.path.orEmpty()) || script.isBlank()) {
-            result.error("invalidRequest", "夸克下载请求无效。", null)
+        val direct = url.scheme == "https" && url.encodedAuthority in songHosts &&
+            songPath.matches(url.path.orEmpty()) && url.encodedQuery == null && url.encodedFragment == null
+        val share = trustedPage(url) && url.host == "pan.quark.cn" && sharePath.matches(url.path.orEmpty())
+        if ((!direct && !share) || script.isBlank()) {
+            result.error("invalidRequest", "下载请求无效。", null)
         } else if (session != null) {
             result.error("busy", "已有歌曲正在下载。", null)
         } else {
-            DownloadSession(current, url, script, result).also {
+            DownloadSession(current, url, script, direct, result).also {
                 session = it
                 it.start()
             }
@@ -94,6 +101,7 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
         private val activity: Activity,
         private val url: Uri,
         private val script: String,
+        private val direct: Boolean,
         private val result: MethodChannel.Result,
     ) {
         private val web = WebView(activity)
@@ -103,12 +111,30 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
         private var dialog: AlertDialog? = null
         private var evaluating = false
         private var clicked = false
+        private var preparingSong = false
         private var attemptedLogin = false
         private var returnedToShare = false
         private var downloading = false
         private var deadline = 0L
 
+        private fun trustedSessionPage(page: Uri): Boolean = if (direct) page == url else trustedPage(page)
+
         fun start() {
+            if (direct) {
+                val host = activity.findViewById<FrameLayout>(android.R.id.content)
+                if (host == null) {
+                    fail("unavailable", "无法开始下载。")
+                    return
+                }
+                // Attach the view for media preloading without rendering it on screen.
+                web.translationX = -activity.resources.displayMetrics.widthPixels.toFloat()
+                web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                web.isFocusable = false
+                host.addView(web, 0, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+                ))
+                web.settings.mediaPlaybackRequiresUserGesture = false
+            }
             web.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -120,23 +146,23 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
             }
             web.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                    request.isForMainFrame && !trustedPage(request.url)
+                    request.isForMainFrame && !trustedSessionPage(request.url)
 
                 override fun onPageStarted(view: WebView, page: String, favicon: Bitmap?) {
-                    if (!trustedPage(Uri.parse(page))) {
+                    if (!trustedSessionPage(Uri.parse(page))) {
                         web.stopLoading()
-                        if (!downloading) fail("navigation", "夸克页面打开了无法处理的链接。")
+                        if (!downloading) fail("navigation", "下载页面打开了无法处理的链接。")
                     }
                 }
 
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                     if (request.isForMainFrame && error.errorCode != ERROR_UNSUPPORTED_SCHEME && !downloading) {
-                        fail("network", "夸克页面加载失败，请检查网络后重试。")
+                        fail("network", "下载页面加载失败，请检查网络后重试。")
                     }
                 }
             }
             web.setDownloadListener { source, agent, disposition, mime, length ->
-                if (clicked || evaluating) beginDownload(source, agent, disposition, mime, length)
+                if (!direct && (clicked || evaluating)) beginDownload(source, agent, disposition, mime, length)
             }
             layoutOffscreen()
             waitFor(20_000)
@@ -160,18 +186,23 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
             if (SystemClock.elapsedRealtime() >= deadline) {
                 when {
                     downloading -> fail("timeout", "下载音频超时，请重试。")
-                    dialog != null -> fail("timeout", "夸克登录超时，请重试。")
-                    clicked -> fail("timeout", "夸克未返回音频下载，请重试。")
-                    else -> fail("timeout", "未找到夸克分享的下载入口，请重试。")
+                    dialog != null -> fail("timeout", "登录超时，请重试。")
+                    clicked || preparingSong -> fail("timeout", "未能获取音频文件，请重试。")
+                    else -> fail("timeout", "未找到下载入口，请重试。")
                 }
                 return
             }
             main.postDelayed(probe, 500)
-            if (downloading || evaluating || web.url?.let { trustedPage(Uri.parse(it)) } != true) return
+            if (downloading || evaluating || web.url?.let { trustedSessionPage(Uri.parse(it)) } != true) return
+            val mayClick = if (direct) !preparingSong else !clicked
             evaluating = true
-            web.evaluateJavascript("$script($quotedPath, ${!clicked})") { status ->
+            web.evaluateJavascript("$script($quotedPath, $mayClick)") { status ->
                 evaluating = false
                 if (cancelled.get() || downloading) return@evaluateJavascript
+                if (direct) {
+                    if (web.url == url.toString()) inspectSong(status)
+                    return@evaluateJavascript
+                }
                 when (status) {
                     "\"login\"" -> showLogin()
                     "\"clicked\"" -> {
@@ -183,9 +214,26 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
                         returnedToShare = true
                         web.loadUrl(url.toString())
                     }
-                    "\"expired\"" -> fail("expired", "夸克分享已失效或文件已移除。")
-                    "\"ambiguous\"" -> fail("ambiguous", "夸克分享中没有唯一的 MP3 文件。")
-                    "\"client\"" -> fail("clientRequired", "该分享需要在夸克客户端处理。")
+                    "\"expired\"" -> fail("expired", "下载链接已失效或文件已移除。")
+                    "\"ambiguous\"" -> fail("ambiguous", "未能确定要下载的音频文件。")
+                    "\"client\"" -> fail("clientRequired", "该歌曲暂时无法在应用内下载。")
+                }
+            }
+        }
+
+        private fun inspectSong(status: String?) {
+            when (status) {
+                "\"preparing\"" -> {
+                    preparingSong = true
+                    waitFor(60_000)
+                }
+                "\"mediaTimeout\"" -> fail("timeout", "音频加载超时，请重试。")
+                "\"unavailable\"" -> fail("unavailable", "这首歌暂时没有可用的下载链接。")
+                else -> {
+                    val source = status?.let { JSONTokener(it).nextValue() as? String } ?: return
+                    if (trustedDownload(source, direct = true)) {
+                        beginDownload(source, web.settings.userAgentString, null, "audio/mpeg", -1)
+                    }
                 }
             }
         }
@@ -193,14 +241,14 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
         private fun showLogin() {
             if (dialog != null) return
             if (attemptedLogin) {
-                fail("loginRequired", "夸克登录未生效，请重试。")
+                fail("loginRequired", "登录未完成，请重试。")
                 return
             }
             attemptedLogin = true
             clicked = false
             waitFor(300_000)
             dialog = AlertDialog.Builder(activity)
-                .setTitle("登录夸克网盘")
+                .setTitle("登录后继续下载")
                 .setView(web)
                 .setNegativeButton("关闭", null)
                 .create().also {
@@ -221,10 +269,10 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
 
         private fun beginDownload(source: String, agent: String, disposition: String?, mime: String?, length: Long) {
             if (downloading || cancelled.get()) return
-            val extension = URLUtil.guessFileName(source, disposition, mime)
+            val extension = if (direct) "mp3" else URLUtil.guessFileName(source, disposition, mime)
                 .substringAfterLast('.', "").lowercase()
-            if (extension !in audioExtensions || length > maxBytes || !trustedDownload(source)) {
-                fail("invalidAudio", "夸克返回的文件无法作为音频下载。")
+            if (extension !in audioExtensions || length > maxBytes || !trustedDownload(source, direct)) {
+                fail("invalidAudio", "该文件无法作为音频下载。")
                 return
             }
             downloading = true
@@ -235,7 +283,7 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
                 try {
                     val target = File.createTempFile("lumio-quark-", ".$extension", activity.cacheDir)
                     file = target
-                    download(source, agent, target, cancelled)
+                    download(source, agent, target, cancelled, direct)
                     val duration = duration(target)
                     main.post {
                         if (cancelled.get()) {
@@ -258,32 +306,37 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
             main.removeCallbacks(probe)
             hideLogin()
             web.stopLoading()
+            if (direct) (web.parent as? ViewGroup)?.removeView(web)
             web.destroy()
             session = null
             if (error == null) result.success(file) else result.error(error.first, error.second, null)
         }
     }
 
-    private fun trustedDownload(source: String): Boolean {
+    private fun trustedDownload(source: String, direct: Boolean): Boolean {
         val uri = Uri.parse(source)
+        if (direct) return uri.scheme == "https" && uri.encodedAuthority == "kw-lv.kuwo.cn" &&
+            uri.path.orEmpty().endsWith(".mp3", ignoreCase = true)
         val host = uri.host.orEmpty()
         return uri.scheme == "https" && uri.userInfo == null && uri.port == -1 &&
             (host == "quark.cn" || host.endsWith(".quark.cn") || host.endsWith(".uc.cn") ||
                 host.endsWith(".alicdn.com") || host.endsWith(".aliyuncs.com"))
     }
 
-    private fun download(source: String, agent: String, file: File, cancelled: AtomicBoolean) {
+    private fun download(source: String, agent: String, file: File, cancelled: AtomicBoolean, direct: Boolean) {
         var url = URL(source)
         repeat(6) {
-            check(!cancelled.get() && trustedDownload(url.toString()))
+            check(!cancelled.get() && trustedDownload(url.toString(), direct))
             val connection = url.openConnection() as HttpsURLConnection
             try {
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = 15_000
                 connection.readTimeout = 20_000
                 connection.setRequestProperty("User-Agent", agent)
-                CookieManager.getInstance().getCookie(url.toString())?.let {
-                    connection.setRequestProperty("Cookie", it)
+                if (!direct) {
+                    CookieManager.getInstance().getCookie(url.toString())?.let {
+                        connection.setRequestProperty("Cookie", it)
+                    }
                 }
                 val code = connection.responseCode
                 if (code in setOf(301, 302, 303, 307, 308)) {
