@@ -267,7 +267,6 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
-        LumioQuark.register(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, appStorageChannelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {

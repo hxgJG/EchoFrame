@@ -1,5 +1,8 @@
 PODS:
   - Flutter (1.0.0)
+  - music_downloader (0.1.0):
+    - Flutter
+    - FlutterMacOS
   - nsd_ios (0.0.1):
     - Flutter
   - path_provider_foundation (0.0.1):
@@ -8,12 +11,15 @@ PODS:
 
 DEPENDENCIES:
   - Flutter (from `Flutter`)
+  - music_downloader (from `.symlinks/plugins/music_downloader/darwin`)
   - nsd_ios (from `.symlinks/plugins/nsd_ios/ios`)
   - path_provider_foundation (from `.symlinks/plugins/path_provider_foundation/darwin`)
 
 EXTERNAL SOURCES:
   Flutter:
     :path: Flutter
+  music_downloader:
+    :path: ".symlinks/plugins/music_downloader/darwin"
   nsd_ios:
     :path: ".symlinks/plugins/nsd_ios/ios"
   path_provider_foundation:
@@ -21,6 +27,7 @@ EXTERNAL SOURCES:
 
 SPEC CHECKSUMS:
   Flutter: cabc95a1d2626b1b06e7179b784ebcf0c0cde467
+  music_downloader: e601317b560b25f6eca64d9a6809ecef95a59bac
   nsd_ios: 596ad79109ddd3e52d665f650f36428049e3653e
   path_provider_foundation: bb55f6dbba17d0dccd6737fe6f7f34fbd0376880
 

@@ -17,9 +17,6 @@ import UIKit
     if let registrar = registrar(forPlugin: "LumioPlaybackPlugin") {
       LumioPlaybackPlugin.register(with: registrar)
     }
-    if let registrar = registrar(forPlugin: "LumioQuark") {
-      LumioQuark.register(registrar.messenger())
-    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 }

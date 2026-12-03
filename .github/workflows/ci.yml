@@ -39,7 +39,7 @@ jobs:
         run: flutter pub get
 
       - name: 格式检查
-        run: dart format --output=none --set-exit-if-changed lib test tool
+        run: dart format --output=none --set-exit-if-changed lib test tool music_downloader/lib
 
       - name: 静态分析
         run: flutter analyze --no-pub

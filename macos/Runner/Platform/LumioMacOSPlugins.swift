@@ -9,7 +9,6 @@ enum LumioMacOSPlugins {
 
   static func register(with registry: FlutterPluginRegistry, window: NSWindow) {
     let registrar = registry.registrar(forPlugin: "LumioMacOSPlugins")
-    LumioQuark.register(registrar.messenger)
     let bookmarkStore = SecurityScopedBookmarkStore()
     let storage = LumioAppStoragePlugin(registrar: registrar)
     let appUpdate = LumioAppUpdatePlugin(registrar: registrar)

@@ -1,0 +1,29 @@
+name: music_downloader
+description: Flutter integration for the music downloader module.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+  flutter: '>=3.24.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  html: ^0.15.6
+  http: ^1.5.0
+
+flutter:
+  assets:
+    - assets/quark_download.js
+  plugin:
+    platforms:
+      android:
+        package: com.hxg.music_downloader
+        pluginClass: MusicDownloaderPlugin
+      ios:
+        pluginClass: MusicDownloaderPlugin
+        sharedDarwinSource: true
+      macos:
+        pluginClass: MusicDownloaderPlugin
+        sharedDarwinSource: true

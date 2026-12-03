@@ -1,23 +1,13 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
+import 'package:music_downloader/music_downloader.dart';
 
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../core/models/media_item.dart';
-import '../../platform/online_music/gequbao_service.dart';
-import '../../platform/online_music/quark_access_service.dart';
 import '../../shared/widgets/content_width.dart';
 import '../../shared/widgets/media_tile.dart';
 import '../assistant/assistant_page.dart';
 import '../music/audio_selection.dart';
-
-class _OnlineSongAction {
-  const _OnlineSongAction(this.song, {this.downloadLyrics = false});
-
-  final GequbaoSong song;
-  final bool downloadLyrics;
-}
 
 class SearchPage extends StatefulWidget {
   const SearchPage({super.key, required this.state});
@@ -37,172 +27,29 @@ class _SearchPageState extends State<SearchPage> {
     super.dispose();
   }
 
-  Future<void> _searchOnline(BuildContext context) async {
-    final keyword = _controller.text.trim();
-    if (keyword.isEmpty) return;
-    final service = GequbaoService();
-    try {
-      final result = await service.search(keyword);
-      if (!context.mounted) return;
-      if (result.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('歌曲宝没有找到匹配歌曲。')),
+  Future<void> _searchOnline(BuildContext context) {
+    final state = widget.state;
+    return showMusicDownloader(
+      context,
+      keyword: _controller.text,
+      importSong: (song, download) async {
+        final item = await state.importOnlineAudio(
+          source: download.file,
+          gequbaoId: song.id,
+          title: song.title,
+          artist: song.artist,
+          extension: download.extension,
+          duration: download.duration,
         );
-        return;
-      }
-      final action = await showModalBottomSheet<_OnlineSongAction>(
-        context: context,
-        showDragHandle: true,
-        builder: (context) => SafeArea(
-          child: ListView.builder(
-            shrinkWrap: true,
-            itemCount: result.length,
-            itemBuilder: (context, index) {
-              final item = result[index];
-              return ListTile(
-                title: Text(item.title),
-                subtitle: Text(
-                  '${item.artist.isEmpty ? '未知艺术家' : item.artist} · 歌曲宝编号 ${item.id}',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: Wrap(
-                  spacing: 2,
-                  children: <Widget>[
-                    IconButton(
-                      tooltip: '下载歌词',
-                      icon: const Icon(Icons.lyrics_outlined),
-                      onPressed: () => Navigator.pop(
-                        context,
-                        _OnlineSongAction(item, downloadLyrics: true),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: '下载歌曲',
-                      icon: const Icon(Icons.download_rounded),
-                      onPressed: () => Navigator.pop(
-                        context,
-                        _OnlineSongAction(item),
-                      ),
-                    ),
-                  ],
-                ),
-                onTap: () => Navigator.pop(
-                  context,
-                  _OnlineSongAction(item),
-                ),
-              );
-            },
-          ),
-        ),
-      );
-      if (action == null || !context.mounted) return;
-      final song = action.song;
-      if (action.downloadLyrics) {
-        await _downloadOnlineLyrics(song, service);
-        return;
-      }
-      final share = await service.resolveShare(song);
-      if (share == null) throw const FormatException('歌曲宝未提供有效的夸克分享链接。');
-      const quark = QuarkAccessService();
-      final handedOff = await quark.openInstalledApp(share);
-      if (handedOff) {
-        if (!context.mounted) return;
-        final useInAppDownload = await showDialog<bool>(
-          context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: const Text('已打开夸克客户端'),
-            content: const Text(
-              '当前下载任务已交给夸克处理，只会出现在夸克的下载列表，不会自动进入 Lumio 音乐库。\n\n'
-              '如果希望歌曲显示在 Lumio 首页，请返回后选择“应用内下载”，在 Lumio 内完成登录和下载。',
-            ),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, false),
-                child: const Text('继续使用夸克'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(dialogContext, true),
-                child: const Text('应用内下载'),
-              ),
-            ],
-          ),
-        );
-        if (useInAppDownload == true && context.mounted) {
-          await _downloadOnlineSong(song, share);
-        }
-        return;
-      }
-      await _downloadOnlineSong(song, share);
-    } catch (error) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('在线下载失败：$error')),
-        );
-      }
-    } finally {
-      service.close();
-    }
-  }
-
-  Future<void> _downloadOnlineLyrics(
-    GequbaoSong song,
-    GequbaoService service,
-  ) async {
-    try {
-      final lyrics = await service.fetchLyrics(song);
-      if (lyrics == null) throw const FormatException('歌曲宝没有提供歌词。');
-      final message = await widget.state.saveOnlineLyrics(
+        return '已加入音乐库：${item.title}';
+      },
+      saveLyrics: (song, lyrics) => state.saveOnlineLyrics(
         songId: song.id,
         title: song.title,
         artist: song.artist,
-        lyricsText: lyrics.text,
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(message)),
-        );
-      }
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('歌词下载失败：$error')),
-        );
-      }
-    }
-  }
-
-  Future<void> _downloadOnlineSong(GequbaoSong song, Uri share) async {
-    QuarkDownload? download;
-    try {
-      download = await const QuarkAccessService().openWeb(share);
-      if (download == null) return;
-      final item = await widget.state.importOnlineAudio(
-        source: download.file,
-        gequbaoId: song.id,
-        title: song.title,
-        artist: song.artist,
-        extension: download.extension,
-        duration: download.duration,
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已加入音乐库：${item.title}')),
-        );
-      }
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('在线下载失败：$error')),
-        );
-      }
-    } finally {
-      try {
-        await download?.file.delete();
-      } on FileSystemException {
-        // 临时目录可能已被系统清理。
-      }
-    }
+        lyricsText: lyrics,
+      ),
+    );
   }
 
   @override

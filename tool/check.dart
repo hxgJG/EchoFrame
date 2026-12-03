@@ -11,7 +11,7 @@ const _usage = '''
   --help, -h    显示本说明
 
 依次执行：
-  1. dart format --output=none --set-exit-if-changed lib test tool
+  1. dart format --output=none --set-exit-if-changed lib test tool music_downloader/lib
   2. flutter analyze --no-pub
   3. flutter test --no-pub
   4. flutter build apk --debug --no-pub           （--build）
@@ -39,6 +39,7 @@ Future<void> main(List<String> args) async {
         'lib',
         'test',
         'tool',
+        'music_downloader/lib',
       ],
     ),
     (

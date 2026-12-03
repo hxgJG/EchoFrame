@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:music_downloader/music_downloader.dart';
 
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
@@ -10,7 +11,6 @@ import '../../core/models/lumio_settings.dart';
 import '../../core/models/media_item.dart';
 import '../../core/playback/playback_page_gesture.dart';
 import '../../platform/media_library/lyrics_import.dart';
-import '../../platform/online_music/gequbao_service.dart';
 import '../../shared/widgets/lyric_spectrum_background.dart';
 import '../../shared/widgets/lyrics_export_action.dart';
 import '../../shared/widgets/media_tile.dart';
@@ -1531,7 +1531,7 @@ void _showMoreActions(BuildContext context, LumioAppState state) {
                   if (choice == _LyricsSource.local) {
                     await _importLyrics(pageContext, state, item);
                   } else {
-                    await _downloadLyricsFromGequbao(pageContext, state, item);
+                    await _downloadOnlineLyrics(pageContext, state, item);
                   }
                 },
               ),
@@ -1589,66 +1589,24 @@ Future<void> _importLyrics(
   );
 }
 
-Future<void> _downloadLyricsFromGequbao(
+Future<void> _downloadOnlineLyrics(
   BuildContext context,
   LumioAppState state,
   MediaItem item,
-) async {
-  final service = GequbaoService();
-  try {
-    final keyword = [item.title, item.artist]
+) {
+  return showMusicDownloader(
+    context,
+    keyword: [item.title, item.artist]
         .where((value) => value.trim().isNotEmpty)
-        .join(' ');
-    final songs = await service.search(keyword);
-    if (!context.mounted) return;
-    if (songs.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('歌曲宝没有找到对应歌曲。')),
-      );
-      return;
-    }
-    final song = await showModalBottomSheet<GequbaoSong>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: ListView.builder(
-          shrinkWrap: true,
-          itemCount: songs.length,
-          itemBuilder: (context, index) {
-            final song = songs[index];
-            return ListTile(
-              title: Text(song.title),
-              subtitle: Text('${song.artist} · 歌曲宝编号 ${song.id}'),
-              trailing: const Icon(Icons.download_rounded),
-              onTap: () => Navigator.pop(context, song),
-            );
-          },
-        ),
-      ),
-    );
-    if (song == null || !context.mounted) return;
-    final lyrics = await service.fetchLyrics(song);
-    if (lyrics == null) throw const FormatException('歌曲宝没有提供歌词。');
-    final message = await state.saveOnlineLyrics(
+        .join(' '),
+    saveLyrics: (song, lyrics) => state.saveOnlineLyrics(
       songId: song.id,
       title: song.title,
       artist: song.artist,
-      lyricsText: lyrics.text,
+      lyricsText: lyrics,
       mediaId: item.id,
-    );
-    if (context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(message)));
-    }
-  } catch (error) {
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('网络歌词下载失败：$error')),
-      );
-    }
-  } finally {
-    service.close();
-  }
+    ),
+  );
 }
 
 Future<void> _showMetadataDialog(

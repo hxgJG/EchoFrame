@@ -132,7 +132,7 @@ packages:
     source: sdk
     version: "0.0.0"
   html:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: html
       sha256: "6d1264f2dffa1b1101c25a91dff0dc2daee4c18e87cd8538729773c073dbf602"
@@ -251,6 +251,13 @@ packages:
       url: "https://pub.flutter-io.cn"
     source: hosted
     version: "1.16.0"
+  music_downloader:
+    dependency: "direct main"
+    description:
+      path: music_downloader
+      relative: true
+    source: path
+    version: "0.1.0"
   nested:
     dependency: transitive
     description:
