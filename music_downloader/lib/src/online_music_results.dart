@@ -72,6 +72,7 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
   Timer? _debounce;
   var _searchToken = 0;
   var _searching = false;
+  var _allowLowQuality = false;
   List<GequbaoSong> _songs = const [];
   String? _searchError;
   String? _downloadStatus;
@@ -142,6 +143,7 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
     final label = isLyrics ? '歌词下载' : '歌曲下载';
     final saveLyrics = widget.saveLyrics;
     final importSong = widget.importSong;
+    final allowLowQuality = _allowLowQuality;
     setState(() =>
         _downloadStatus = '${isLyrics ? '正在下载歌词' : '正在下载歌曲'} · ${song.title}');
     QuarkDownload? download;
@@ -154,7 +156,8 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
       } else {
         final entry = await _catalog.downloadEntryFor(song);
         if (!mounted || importSong == null) return;
-        download = await _access.download(entry);
+        download =
+            await _access.download(entry, allowLowQuality: allowLowQuality);
         if (download == null) return;
         message = await importSong(song, download);
       }
@@ -203,6 +206,20 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
             ),
           ),
         ),
+        if (_canDownloadSong && _songs.isNotEmpty)
+          SliverToBoxAdapter(
+            child: CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text('允许低音质'),
+              subtitle: const Text(
+                  '也可保存低于 ${QuarkAccessService.minimumBitrateKbps} kbps 或音质未知的歌曲'),
+              value: _allowLowQuality,
+              onChanged: status == null
+                  ? (value) => setState(() => _allowLowQuality = value ?? false)
+                  : null,
+            ),
+          ),
         if (status != null)
           SliverToBoxAdapter(
               child: _OnlineStatus(message: status, loading: true)),

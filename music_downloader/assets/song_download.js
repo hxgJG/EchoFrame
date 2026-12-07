@@ -17,8 +17,8 @@
     if (!href) return 'unavailable';
     try {
       const url = new URL(href, location.href);
-      if (url.origin === 'https://kw-lv.kuwo.cn' && !url.username && !url.password &&
-          /\.mp3$/i.test(url.pathname)) return url.href;
+      if (['https://kw-lv.kuwo.cn', 'https://kw-er.kuwo.cn'].includes(url.origin) &&
+          !url.username && !url.password && /\.mp3$/i.test(url.pathname)) return url.href;
     } catch (_) {
       return 'unavailable';
     }

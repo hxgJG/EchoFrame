@@ -35,6 +35,7 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
     private val audioExtensions = setOf("mp3", "flac", "m4a", "aac", "wav", "ogg", "opus", "aiff", "alac")
     private val pageHosts = setOf("pan.quark.cn", "uop.quark.cn", "account.quark.cn")
     private val sharePath = Regex("/s/[A-Za-z0-9]+/?")
+    private val directFileHosts = setOf("kw-lv.kuwo.cn", "kw-er.kuwo.cn")
     private val songPath = Regex("/music/[0-9]+/?")
     private val songHosts = setOf("www.gequbao.com", "gequbao.com")
     private val main = Handler(Looper.getMainLooper())
@@ -284,12 +285,12 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
                     val target = File.createTempFile("lumio-quark-", ".$extension", activity.cacheDir)
                     file = target
                     download(source, agent, target, cancelled, direct)
-                    val duration = duration(target)
+                    val metadata = audioMetadata(target)
                     main.post {
                         if (cancelled.get()) {
                             target.delete()
                         } else {
-                            finish(mapOf("path" to target.path, "extension" to extension, "durationMs" to duration))
+                            finish(metadata + mapOf("path" to target.path, "extension" to extension))
                         }
                     }
                 } catch (_: Exception) {
@@ -315,7 +316,7 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
 
     private fun trustedDownload(source: String, direct: Boolean): Boolean {
         val uri = Uri.parse(source)
-        if (direct) return uri.scheme == "https" && uri.encodedAuthority == "kw-lv.kuwo.cn" &&
+        if (direct) return uri.scheme == "https" && uri.encodedAuthority in directFileHosts &&
             uri.path.orEmpty().endsWith(".mp3", ignoreCase = true)
         val host = uri.host.orEmpty()
         return uri.scheme == "https" && uri.userInfo == null && uri.port == -1 &&
@@ -367,13 +368,18 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
         error("Too many redirects")
     }
 
-    private fun duration(file: File): Long {
+    private fun audioMetadata(file: File): Map<String, Long> {
         val reader = MediaMetadataRetriever()
         try {
             reader.setDataSource(file.path)
             check(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes")
             check(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) != "yes")
-            return checkNotNull(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull())
+            val duration = checkNotNull(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull())
+            val bitrate = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()
+            return buildMap {
+                put("durationMs", duration)
+                if (bitrate != null && bitrate > 0) put("bitrateBps", bitrate)
+            }
         } finally {
             reader.release()
         }
