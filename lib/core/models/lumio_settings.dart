@@ -25,6 +25,7 @@ class LumioSettings {
     this.themeMode = ThemeMode.light,
     this.themeId = 'mint',
     this.allowOnlineEnhancement = false,
+    this.autoArtwork = true,
     this.defaultPlaybackView = PlaybackView.artwork,
     this.dynamicColor = false,
     this.minimumAudioDuration = const Duration(seconds: 45),
@@ -43,6 +44,11 @@ class LumioSettings {
     this.lyricSpectrumEnabled = true,
     this.desktopSpectrumEnabled = true,
     this.spectrumColorStyle = SpectrumColorStyle.level,
+    this.aiAssistEnabled = false,
+    this.aiDisplayName = '',
+    this.aiBaseUrls = const <String>['https://api.deepseek.com'],
+    this.aiModel = 'deepseek-chat',
+    this.aiApiKey = '',
   });
 
   factory LumioSettings.fromJson(Map<String, Object?> json) {
@@ -53,6 +59,7 @@ class LumioSettings {
       themeMode: _themeModeFromName(json['themeMode']?.toString()),
       themeId: json['themeId'] is String ? json['themeId'] as String : 'mint',
       allowOnlineEnhancement: json['allowOnlineEnhancement'] == true,
+      autoArtwork: json['autoArtwork'] != false,
       defaultPlaybackView: _playbackViewFromName(
         json['defaultPlaybackView']?.toString(),
       ),
@@ -91,6 +98,16 @@ class LumioSettings {
         (style) => style.name == json['spectrumColorStyle'],
         orElse: () => SpectrumColorStyle.level,
       ),
+      aiAssistEnabled: json['aiAssistEnabled'] == true,
+      aiDisplayName: json['aiDisplayName'] is String
+          ? (json['aiDisplayName'] as String).trim()
+          : '',
+      aiBaseUrls: _aiBaseUrls(json),
+      aiModel: json['aiModel'] is String &&
+              (json['aiModel'] as String).trim().isNotEmpty
+          ? (json['aiModel'] as String).trim()
+          : 'deepseek-chat',
+      aiApiKey: json['aiApiKey'] is String ? json['aiApiKey'] as String : '',
     );
   }
 
@@ -98,6 +115,7 @@ class LumioSettings {
   final ThemeMode themeMode;
   final String themeId;
   final bool allowOnlineEnhancement;
+  final bool autoArtwork;
   final PlaybackView defaultPlaybackView;
   final bool dynamicColor;
   final Duration minimumAudioDuration;
@@ -117,6 +135,24 @@ class LumioSettings {
   final bool desktopSpectrumEnabled;
   final SpectrumColorStyle spectrumColorStyle;
 
+  /// 内置大模型：默认关闭，Key 只保存在本机设置里，不写入备份。
+  final bool aiAssistEnabled;
+
+  /// 配置的显示名称，仅用于设置页识别。
+  final String aiDisplayName;
+
+  /// 最多 10 个服务地址，连接失败时按顺序尝试。
+  final List<String> aiBaseUrls;
+  final String aiModel;
+
+  /// 允许匿名访问的服务可以留空。
+  final String aiApiKey;
+
+  bool get aiConfigured =>
+      aiAssistEnabled &&
+      aiBaseUrls.any((url) => url.trim().isNotEmpty) &&
+      aiModel.trim().isNotEmpty;
+
   bool get crossfadeEnabled => crossfadeSeconds > 0;
 
   LumioSettings withCrossfadeEnabled(bool enabled) {
@@ -134,6 +170,7 @@ class LumioSettings {
     ThemeMode? themeMode,
     String? themeId,
     bool? allowOnlineEnhancement,
+    bool? autoArtwork,
     PlaybackView? defaultPlaybackView,
     bool? dynamicColor,
     Duration? minimumAudioDuration,
@@ -152,11 +189,17 @@ class LumioSettings {
     bool? lyricSpectrumEnabled,
     bool? desktopSpectrumEnabled,
     SpectrumColorStyle? spectrumColorStyle,
+    bool? aiAssistEnabled,
+    String? aiDisplayName,
+    List<String>? aiBaseUrls,
+    String? aiModel,
+    String? aiApiKey,
   }) {
     return LumioSettings(
       homeMode: homeMode ?? this.homeMode,
       themeMode: themeMode ?? this.themeMode,
       themeId: themeId ?? this.themeId,
+      autoArtwork: autoArtwork ?? this.autoArtwork,
       allowOnlineEnhancement:
           allowOnlineEnhancement ?? this.allowOnlineEnhancement,
       defaultPlaybackView: defaultPlaybackView ?? this.defaultPlaybackView,
@@ -178,6 +221,11 @@ class LumioSettings {
       desktopSpectrumEnabled:
           desktopSpectrumEnabled ?? this.desktopSpectrumEnabled,
       spectrumColorStyle: spectrumColorStyle ?? this.spectrumColorStyle,
+      aiAssistEnabled: aiAssistEnabled ?? this.aiAssistEnabled,
+      aiDisplayName: aiDisplayName ?? this.aiDisplayName,
+      aiBaseUrls: aiBaseUrls ?? this.aiBaseUrls,
+      aiModel: aiModel ?? this.aiModel,
+      aiApiKey: aiApiKey ?? this.aiApiKey,
     );
   }
 
@@ -187,6 +235,7 @@ class LumioSettings {
       'themeMode': themeMode.name,
       'themeId': themeId,
       'allowOnlineEnhancement': allowOnlineEnhancement,
+      'autoArtwork': autoArtwork,
       'defaultPlaybackView': defaultPlaybackView.name,
       'dynamicColor': dynamicColor,
       'minimumAudioDurationMs': minimumAudioDuration.inMilliseconds,
@@ -205,8 +254,29 @@ class LumioSettings {
       'lyricSpectrumEnabled': lyricSpectrumEnabled,
       'desktopSpectrumEnabled': desktopSpectrumEnabled,
       'spectrumColorStyle': spectrumColorStyle.name,
+      'aiAssistEnabled': aiAssistEnabled,
+      'aiDisplayName': aiDisplayName,
+      'aiBaseUrls': aiBaseUrls,
+      'aiModel': aiModel,
+      'aiApiKey': aiApiKey,
     };
   }
+}
+
+List<String> _aiBaseUrls(Map<String, Object?> json) {
+  final raw = json['aiBaseUrls'];
+  final urls = <String>[];
+  if (raw is List) {
+    for (final value in raw) {
+      if (value is String && value.trim().isNotEmpty) urls.add(value.trim());
+      if (urls.length >= 10) break;
+    }
+  } else if (json['aiBaseUrl'] is String &&
+      (json['aiBaseUrl'] as String).trim().isNotEmpty) {
+    // 旧版本只保存了一个地址。
+    urls.add((json['aiBaseUrl'] as String).trim());
+  }
+  return urls.isEmpty ? const <String>['https://api.deepseek.com'] : urls;
 }
 
 ThemeMode _themeModeFromName(String? name) {

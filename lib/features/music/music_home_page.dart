@@ -64,9 +64,11 @@ class MusicHomePage extends StatelessWidget {
                 ...sections,
                 const SizedBox(height: 8),
                 Text(
-                  state.settings.allowOnlineEnhancement
-                      ? '在线封面/歌词增强已开启，仍优先使用本地信息。'
-                      : '当前完全离线运行，本地媒体体验不依赖网络。',
+                  state.settings.autoArtwork
+                      ? '优先使用本地封面，缺失时自动联网补全。'
+                      : state.settings.allowOnlineEnhancement
+                          ? '在线封面/歌词增强已开启，仍优先使用本地信息。'
+                          : '当前完全离线运行，本地媒体体验不依赖网络。',
                   style: textTheme.bodySmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                     fontWeight: FontWeight.w600,

@@ -81,7 +81,7 @@ extension DeviceTransferState on LumioAppState {
           'availability': exists ? 'available' : 'missing',
           'artworkPath': _safeReceivedName(artworkName)
               ? '${store.root.path}/received/$artworkName'
-              : null
+              : old.artworkPath
         });
         _replaceItem(updated);
       }
@@ -203,6 +203,7 @@ extension DeviceTransferState on LumioAppState {
       rethrow;
     }
     _notifyTransferLibrary();
+    _queueArtwork(item);
     return item;
   }
 
@@ -341,13 +342,18 @@ extension DeviceTransferState on LumioAppState {
       _saveState(partitions: LumioAppState._allStoragePartitions);
     }
     _notifyTransferLibrary();
+    final imported = _receivedMedia['transfer-${receipt.localId}'];
+    if (imported != null) _queueArtwork(imported);
   }
 
-  Future<void> attachTransferArtwork(
-      TransferResource media, File artwork) async {
+  Future<void> attachTransferArtwork(TransferResource media, File artwork,
+      {String? verifiedDuplicateId}) async {
     final matches = transferMedia
-        .where((e) => _receivedDigests[e.id] == media.sha256Digest)
+        .where((e) =>
+            e.id == verifiedDuplicateId ||
+            _receivedDigests[e.id] == media.sha256Digest)
         .toList();
+    if (matches.isEmpty) return;
     for (final item in matches)
       _replaceItem(item.copyWith(artworkPath: artwork.path));
     try {

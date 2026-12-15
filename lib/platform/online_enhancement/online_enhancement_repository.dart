@@ -1,11 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/models/media_item.dart';
+import '../media_library/artwork_cache.dart';
+import '../media_library/artwork_thumbnail.dart';
+
+part 'album_match.dart';
+part 'chart_artwork.dart';
+part 'detail_artwork.dart';
 
 class OnlineEnhancementResult {
   const OnlineEnhancementResult({

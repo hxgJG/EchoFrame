@@ -4,10 +4,15 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'src/download_advisor.dart';
 import 'src/gequbao_catalog.dart';
+import 'src/online_song_downloader.dart';
 import 'src/quark_access.dart';
 
+export 'src/download_advisor.dart';
 export 'src/gequbao_catalog.dart' show GequbaoSong;
+export 'src/online_song_downloader.dart'
+    show DownloadCancelled, OnlineSongDownloader;
 export 'src/quark_access.dart' show QuarkDownload;
 
 part 'src/music_search_page.dart';

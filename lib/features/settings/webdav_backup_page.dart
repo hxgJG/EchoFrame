@@ -101,7 +101,7 @@ class _WebDavBackupPageState extends State<WebDavBackupPage> {
         builder: (context) => AlertDialog(
               title: const Text('上传应用数据备份'),
               content: const Text(
-                  '仅上传设置、歌词、歌单、收藏、播放记录等应用数据，不包含音视频或封面原文件。不会删除或覆盖已有云端备份。\n\n备份未加密，请仅使用你信任的 WebDAV 服务。'),
+                  '上传压缩封面、设置、歌词、歌单、收藏、播放记录等应用数据，不包含音视频原文件。不会删除或覆盖已有云端备份。\n\n备份未加密，请仅使用你信任的 WebDAV 服务。'),
               actions: [
                 TextButton(
                     onPressed: () => Navigator.pop(context, false),

@@ -55,6 +55,10 @@ class ArtworkCache {
     }
   }
 
+  /// 仅查询缓存，不触发远程加载，也不记录未命中结果。
+  Future<Uint8List?> cached(String cacheKey) =>
+      _entries[cacheKey]?.future ?? _readDisk(cacheKey);
+
   Future<Uint8List?> load(String cacheKey) {
     final existing = _entries.remove(cacheKey);
     if (existing != null) {

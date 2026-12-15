@@ -268,6 +268,7 @@ extension LyricsState on LumioAppState {
             ? item.title
             : '$artist · ${item.title}';
     final payload = <String, Object>{
+      'activeLine': index >= 0 && lines.isNotEmpty,
       'audio': item == null || item.kind == MediaKind.audio,
       'title': title,
       'playing': _isPlaying,
@@ -299,6 +300,8 @@ extension LyricsState on LumioAppState {
       payload['canCalibrate'],
       payload['current'],
       payload['next'],
+      payload['activeLine'],
+      item?.artworkPath,
     ].join('\u0000');
     final lastAt = _desktopLyricsPublishedAt;
     if (contentKey == _desktopLyricsContentKey &&
@@ -308,7 +311,13 @@ extension LyricsState on LumioAppState {
     }
     _desktopLyricsContentKey = contentKey;
     _desktopLyricsPublishedAt = now;
-    desktopLyrics.publish(payload);
+    desktopLyrics.publish(payload,
+        artworkKey: item != null && item.kind == MediaKind.audio
+            ? artworkCacheKeyFor(
+                kind: item.kind.name,
+                mediaId: item.id,
+                artworkPath: item.artworkPath)
+            : null);
   }
 
   bool _hasExportableLyrics(MediaItem item) =>

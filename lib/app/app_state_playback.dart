@@ -6,6 +6,32 @@ extension PlaybackState on LumioAppState {
   void play(MediaItem item, {Duration? startPosition}) =>
       _play(item, startPosition: startPosition);
 
+  /// 播放一首不在音乐库里的临时音频（在线试听）：不写库、不参与扫描，
+  /// 队列只保留这一首，避免把临时文件混进用户歌单。
+  void playTransient(MediaItem item) {
+    _transientMedia[item.id] = item;
+    _mediaByIdCache = null;
+    _queueIds = <String>[item.id];
+    _play(item, useExplicitQueue: true);
+  }
+
+  /// 清理不再使用的试听条目与文件。
+  void releaseTransient(String mediaId) {
+    final item = _transientMedia.remove(mediaId);
+    _mediaByIdCache = null;
+    if (item == null) return;
+    if (_queueIds.contains(mediaId)) {
+      _queueIds =
+          _queueIds.where((id) => id != mediaId).toList(growable: false);
+    }
+    try {
+      if (item.path.isNotEmpty) File(item.path).deleteSync();
+    } on FileSystemException {
+      // 文件可能已随缓存清理删除。
+    }
+    _notify();
+  }
+
   void _play(MediaItem item,
       {Duration? startPosition, bool useExplicitQueue = false}) {
     final revision = ++_playbackStartRevision;

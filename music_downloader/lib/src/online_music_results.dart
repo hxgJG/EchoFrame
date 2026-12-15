@@ -55,6 +55,8 @@ class OnlineMusicResults extends StatefulWidget {
     required this.layout,
     this.importSong,
     required this.saveLyrics,
+    this.advisor,
+    this.rewriteKeyword,
   });
 
   final String keyword;
@@ -62,12 +64,19 @@ class OnlineMusicResults extends StatefulWidget {
   final ImportDownloadedSong? importSong;
   final SaveDownloadedLyrics saveLyrics;
 
+  /// 可选的大模型决策钩子；为 null 时全部走规则。
+  final DownloadAdvisor? advisor;
+
+  /// 搜索没有结果时改写一次关键词；返回 null 表示不改写。
+  final Future<String?> Function(String keyword)? rewriteKeyword;
+
   @override
   State<OnlineMusicResults> createState() => _OnlineMusicResultsState();
 }
 
 class _OnlineMusicResultsState extends State<OnlineMusicResults> {
   final _catalog = GequbaoCatalog();
+  late final _downloader = OnlineSongDownloader(advisor: widget.advisor);
   static const _access = QuarkAccessService();
   Timer? _debounce;
   var _searchToken = 0;
@@ -76,6 +85,7 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
   List<GequbaoSong> _songs = const [];
   String? _searchError;
   String? _downloadStatus;
+  String? _rewrittenKeyword;
 
   bool get _canDownloadSong => widget.importSong != null && _access.isAvailable;
 
@@ -108,16 +118,29 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
   void dispose() {
     _debounce?.cancel();
     _catalog.close();
+    _downloader.close();
     super.dispose();
   }
 
   Future<void> _search(String keyword, int token) async {
     try {
-      final songs = await _catalog.search(keyword);
+      var songs = await _catalog.search(keyword);
+      String? rewritten;
+      if (songs.isEmpty && widget.rewriteKeyword != null) {
+        final suggestion = await widget.rewriteKeyword!(keyword);
+        if (suggestion != null && suggestion.trim().isNotEmpty) {
+          final retried = await _catalog.search(suggestion.trim());
+          if (retried.isNotEmpty) {
+            songs = retried;
+            rewritten = suggestion.trim();
+          }
+        }
+      }
       if (mounted && token == _searchToken) {
         setState(() {
           _songs = songs;
           _searching = false;
+          _rewrittenKeyword = rewritten;
         });
       }
     } catch (error) {
@@ -154,10 +177,8 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
         if (!mounted) return;
         message = await saveLyrics(song, lyrics);
       } else {
-        final entry = await _catalog.downloadEntryFor(song);
         if (!mounted || importSong == null) return;
-        download =
-            await _access.download(entry, allowLowQuality: allowLowQuality);
+        download = await _downloadAudio(song, allowLowQuality);
         if (download == null) return;
         message = await importSong(song, download);
       }
@@ -184,6 +205,24 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
+  /// 先取歌曲宝，失败后换 MyFreeMP3；大模型只决定候选与是否继续。
+  Future<QuarkDownload?> _downloadAudio(
+      GequbaoSong song, bool allowLowQuality) async {
+    try {
+      return await _downloader.download(
+        song.title,
+        song.artist,
+        allowLowQuality: allowLowQuality,
+        onStatus: (message) {
+          if (!mounted) return;
+          setState(() => _downloadStatus = '$message · ${song.title}');
+        },
+      );
+    } on DownloadCancelled {
+      return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final status = _downloadStatus;
@@ -206,6 +245,11 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
             ),
           ),
         ),
+        if (_rewrittenKeyword != null)
+          SliverToBoxAdapter(
+            child:
+                _OnlineStatus(message: '没有直接匹配的结果，已按「$_rewrittenKeyword」重新检索。'),
+          ),
         if (_canDownloadSong && _songs.isNotEmpty)
           SliverToBoxAdapter(
             child: CheckboxListTile(

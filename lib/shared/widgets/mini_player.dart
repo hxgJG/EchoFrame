@@ -5,6 +5,7 @@ import '../../app/theme.dart';
 import '../../core/models/media_item.dart';
 import 'media_tile.dart';
 import 'playback_mode_button.dart';
+import 'scroll_art.dart';
 
 class MiniPlayer extends StatelessWidget {
   const MiniPlayer(
@@ -94,12 +95,12 @@ class MiniPlayer extends StatelessWidget {
                       IconButton(
                         tooltip: '上一首',
                         onPressed: state.previous,
-                        icon: const Icon(Icons.skip_previous_rounded),
+                        icon: const ScrollIcon(Icons.skip_previous_rounded),
                       ),
                       IconButton(
                         tooltip: state.isPlaying ? '暂停' : '播放',
                         onPressed: state.togglePlaying,
-                        icon: Icon(
+                        icon: ScrollIcon(
                           state.isPlaying
                               ? Icons.pause_circle_filled_rounded
                               : Icons.play_circle_fill_rounded,
@@ -110,7 +111,7 @@ class MiniPlayer extends StatelessWidget {
                       IconButton(
                         tooltip: '下一首',
                         onPressed: state.next,
-                        icon: const Icon(Icons.skip_next_rounded),
+                        icon: const ScrollIcon(Icons.skip_next_rounded),
                       ),
                     ],
                   );

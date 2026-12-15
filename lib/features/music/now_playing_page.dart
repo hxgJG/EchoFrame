@@ -10,11 +10,14 @@ import '../../app/theme.dart';
 import '../../core/models/lumio_settings.dart';
 import '../../core/models/media_item.dart';
 import '../../core/playback/playback_page_gesture.dart';
+import '../../platform/media_library/artwork_loader.dart';
 import '../../platform/media_library/lyrics_import.dart';
+import '../../platform/online_enhancement/online_enhancement_repository.dart';
 import '../../shared/widgets/lyric_spectrum_background.dart';
 import '../../shared/widgets/lyrics_export_action.dart';
 import '../../shared/widgets/media_tile.dart';
 import '../../shared/widgets/playback_mode_button.dart';
+import '../../shared/widgets/scroll_art.dart';
 import '../subtitle_workbench/subtitle_workbench_page.dart';
 import 'lyric_authoring_page.dart';
 import 'lyric_calibration_dialog.dart';
@@ -164,7 +167,9 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                             )
                           : state.playbackView == PlaybackView.lyrics
                               ? _LyricsStage(state: state, item: item)
-                              : _ArtworkStage(item: item),
+                              : _ArtworkStage(
+                                  item: item,
+                                  online: state.settings.autoArtwork),
                     ),
                     const SizedBox(height: 24),
                     Text(
@@ -269,7 +274,9 @@ class _MacMusicDetails extends StatelessWidget {
                                   item: item,
                                   height: stageHeight,
                                 )
-                              : _ArtworkStage(item: item),
+                              : _ArtworkStage(
+                                  item: item,
+                                  online: state.settings.autoArtwork),
                         ),
                       ),
                     ),
@@ -318,19 +325,65 @@ class _MacMusicDetails extends StatelessWidget {
   }
 }
 
-class _ArtworkStage extends StatelessWidget {
-  const _ArtworkStage({required this.item});
+class _ArtworkStage extends StatefulWidget {
+  const _ArtworkStage({required this.item, required this.online});
 
   final MediaItem item;
+  final bool online;
+
+  @override
+  State<_ArtworkStage> createState() => _ArtworkStageState();
+}
+
+class _ArtworkStageState extends State<_ArtworkStage> {
+  Object? _identity;
+  Future<({Uint8List bytes, int edge})?>? _image;
+
+  Future<({Uint8List bytes, int edge})?> _load(
+      String key, MediaItem item, bool online) async {
+    final bytes = await artworkCache.load(key);
+    if (bytes == null || bytes.isEmpty) return null;
+    return detailArtwork.resolve(item, bytes, online);
+  }
 
   @override
   Widget build(BuildContext context) {
-    return AspectRatio(
-      aspectRatio: 1,
-      child: Center(
-        child: SizedBox.expand(child: MediaArtwork(item: item, size: 260)),
-      ),
-    );
+    final item = widget.item;
+    final key = artworkCacheKeyFor(
+        kind: item.kind.name, mediaId: item.id, artworkPath: item.artworkPath);
+    final identity = (key, item.title, item.artist, item.album, widget.online);
+    if (identity != _identity) {
+      _identity = identity;
+      _image = _load(key, item, widget.online);
+    }
+    return Center(
+        child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380, maxHeight: 380),
+            child: AspectRatio(
+              aspectRatio: 1,
+              child: FutureBuilder(
+                  key: ValueKey(identity),
+                  future: _image,
+                  builder: (context, snapshot) {
+                    final image = snapshot.data;
+                    if (image == null)
+                      return Center(child: MediaArtwork(item: item, size: 240));
+                    final ratio = MediaQuery.devicePixelRatioOf(context);
+                    final side =
+                        (image.edge * 1.35 / ratio).clamp(200.0, 380.0);
+                    return Center(
+                        child: SizedBox.square(
+                            dimension: side,
+                            child: ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: Image.memory(image.bytes,
+                                    fit: BoxFit.cover,
+                                    filterQuality: FilterQuality.high,
+                                    cacheWidth: image.edge > 960 ? 960 : null,
+                                    errorBuilder: (_, __, ___) =>
+                                        MediaArtwork(item: item, size: 240)))));
+                  }),
+            )));
   }
 }
 
@@ -1217,7 +1270,7 @@ class _FullscreenControlBar extends StatelessWidget {
                   IconButton(
                     tooltip: '上一个',
                     onPressed: state.previous,
-                    icon: const Icon(
+                    icon: const ScrollIcon(
                       Icons.skip_previous_rounded,
                       color: Colors.white,
                       size: 30,
@@ -1243,7 +1296,7 @@ class _FullscreenControlBar extends StatelessWidget {
                   IconButton(
                     tooltip: '下一个',
                     onPressed: state.next,
-                    icon: const Icon(
+                    icon: const ScrollIcon(
                       Icons.skip_next_rounded,
                       color: Colors.white,
                       size: 30,
@@ -1316,7 +1369,7 @@ class _PrimaryControls extends StatelessWidget {
         IconButton(
           tooltip: '上一首',
           onPressed: state.previous,
-          icon: const Icon(Icons.skip_previous_rounded, size: 34),
+          icon: const ScrollIcon(Icons.skip_previous_rounded, size: 34),
         ),
         FilledButton(
           style: FilledButton.styleFrom(
@@ -1340,7 +1393,7 @@ class _PrimaryControls extends StatelessWidget {
         IconButton(
           tooltip: '下一首',
           onPressed: state.next,
-          icon: const Icon(Icons.skip_next_rounded, size: 34),
+          icon: const ScrollIcon(Icons.skip_next_rounded, size: 34),
         ),
       ],
     );

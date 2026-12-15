@@ -9,6 +9,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show MissingPluginException, PlatformException;
 
+import 'package:music_downloader/music_downloader.dart'
+    show DownloadAdvisor, OnlineSongDownloader;
+
+import '../core/ai/ai_client.dart';
+import '../core/ai/ai_download_advisor.dart';
 import '../core/backup/portable_backup_format.dart';
 import '../core/device_transfer/transfer_protocol.dart';
 import '../core/lyrics/lrc_parser.dart';
@@ -48,7 +53,9 @@ import '../platform/subtitle_workbench/subtitle_workbench_repository.dart';
 import 'seed_data.dart';
 
 part 'app_state_library.dart';
+part 'app_state_ai.dart';
 part 'app_state_lyrics.dart';
+part 'app_state_online.dart';
 part 'app_state_persistence.dart';
 part 'app_state_playback.dart';
 part 'app_state_playlists.dart';
@@ -58,7 +65,7 @@ part 'device_transfer_state.dart';
 part 'lyric_library_state.dart';
 part 'portable_backup_state.dart';
 
-enum AppSection { home, music, playlists, video, settings }
+enum AppSection { home, music, playlists, charts, video, settings }
 
 enum MusicSort { title, addedAt, duration, playCount, fileSize }
 
@@ -174,6 +181,12 @@ class LumioAppState extends ChangeNotifier {
   Object? _unreadableLyricLibrary;
   Map<String, String> _lyricFingerprints = {};
   final Map<String, MediaItem> _receivedMedia = {};
+
+  /// 在线试听用的临时条目，只存在于当前进程，不进音乐库。
+  final Map<String, MediaItem> _transientMedia = {};
+
+  AiClient? _aiClient;
+  AiDownloadAdvisor? _aiAdvisor;
   final Map<String, String> _receivedDigests = {};
   final Map<String, String> _appliedTransfers = {};
   DeviceTransferController? _deviceTransfer;
@@ -202,6 +215,9 @@ class LumioAppState extends ChangeNotifier {
   Duration? _abLoopEnd;
   DateTime? _lastResumePositionSaveAt;
   final Set<String> _onlineEnhancementRequests = <String>{};
+  int _coverRevision = 0;
+  Future<void> _pendingArtwork = Future.value();
+  String? _coverStatus;
   static const Duration _resumeEndThreshold = Duration(seconds: 5);
   static const Duration _resumeSaveInterval = Duration(seconds: 30);
   static const Duration _sleepFadeDuration = Duration(seconds: 10);
@@ -473,6 +489,9 @@ class LumioAppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _aiClient?.close();
+    _aiClient = null;
+    _aiAdvisor = null;
     unawaited(_mediaLibraryRepository.setExternalOpenHandler(null));
     _deviceTransfer?.dispose();
     _lyricTimer?.cancel();

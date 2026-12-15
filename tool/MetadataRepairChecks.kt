@@ -13,5 +13,8 @@ fun main() {
     val restored = LumioMetadataRepair.library(mapOf("audioItems" to listOf(original), "themeMode" to "dark"))
     check(((restored["audioItems"] as List<*>).first() as Map<*, *>)["title"] == "晚秋")
     check(restored["themeMode"] == "dark")
+    val track = mapOf("path" to "/Music/Seasons In The Sun.mp3", "title" to "Seasons In The Sun",
+        "artist" to "WestLife", "album" to "ÊÀ½çÉÏ×î¶¯ÌýµÄ¸è³¬¼¶Ììô¥ÏµÁÐºÏ¼¯ ÉÏ")
+    check(LumioMetadataRepair.record(track) == track + ("album" to "世界上最动听的歌超级天籁系列合集 上"))
     println("Metadata repair checks passed")
 }

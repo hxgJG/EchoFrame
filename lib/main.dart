@@ -8,6 +8,7 @@ import 'app/spectrum_palette.dart';
 import 'app/theme.dart';
 import 'core/models/lumio_settings.dart';
 import 'features/assistant/assistant_page.dart';
+import 'features/charts/charts_page.dart';
 import 'features/music/lyric_calibration_dialog.dart';
 import 'features/music/music_home_page.dart';
 import 'features/music/music_library_page.dart';
@@ -18,6 +19,8 @@ import 'features/subtitle_workbench/subtitle_workbench_page.dart';
 import 'features/video/video_page.dart';
 import 'shared/widgets/mini_player.dart';
 import 'shared/widgets/mobile_player_shell.dart';
+import 'shared/widgets/scroll_art.dart';
+import 'shared/widgets/theme_art.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -165,6 +168,12 @@ class LumioShell extends StatelessWidget {
       label: '播放列表',
       icon: Icons.queue_music_outlined,
       selectedIcon: Icons.queue_music_rounded,
+    ),
+    _LumioDestination(
+      section: AppSection.charts,
+      label: '榜单',
+      icon: Icons.leaderboard_outlined,
+      selectedIcon: Icons.leaderboard_rounded,
     ),
     _LumioDestination(
       section: AppSection.video,
@@ -420,30 +429,33 @@ class _MediaShelf extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final media = LumioTheme.mediaColors(context);
+    final scroll = media.custom;
     return Container(
       width: 220,
       color: scheme.surfaceContainerLowest,
       child: Stack(
         children: <Widget>[
-          Positioned(
-            left: 0,
-            top: 0,
-            bottom: 0,
-            child: Container(
-              width: 3,
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: <Color>[
-                    LumioTheme.brandMint,
-                    LumioTheme.brandJade,
-                    LumioTheme.peach,
-                  ],
+          if (!scroll)
+            Positioned(
+              left: 0,
+              top: 0,
+              bottom: 0,
+              child: Container(
+                width: 3,
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: <Color>[
+                      LumioTheme.brandMint,
+                      LumioTheme.brandJade,
+                      LumioTheme.peach,
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(18, 22, 14, 16),
@@ -490,7 +502,16 @@ class _MediaShelf extends StatelessWidget {
                         leading: const Icon(Icons.subtitles_outlined),
                         title: const Text('字幕工作台'),
                         onTap: () => openSubtitleWorkbench(context, state)),
-                  const Spacer(),
+                  if (scroll)
+                    Expanded(
+                        child: Align(
+                            alignment: Alignment.bottomCenter,
+                            child: AspectRatio(
+                                aspectRatio: 1.7,
+                                child: CustomPaint(
+                                    painter: ThemeArt(media.style, scheme)))))
+                  else
+                    const Spacer(),
                   if (state.mediaSources.isEmpty &&
                       state.platformCapabilities.supportsFolderPicker)
                     OutlinedButton.icon(
@@ -530,33 +551,54 @@ class _ShelfDestination extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final media = LumioTheme.mediaColors(context);
+    final scroll = media.landscape;
+    final radius = BorderRadius.circular(media.style.radius);
+    final solid = selected && media.custom && !scroll;
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Material(
-        color: selected ? scheme.primaryContainer : Colors.transparent,
-        borderRadius: BorderRadius.circular(12),
+        color: solid
+            ? scheme.primary
+            : selected
+                ? scheme.primaryContainer
+                : Colors.transparent,
+        borderRadius: radius,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: radius,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
             child: Row(
               children: <Widget>[
-                Icon(
+                ScrollIcon(
                   selected ? destination.selectedIcon : destination.icon,
-                  color: selected
-                      ? scheme.onPrimaryContainer
-                      : scheme.onSurfaceVariant,
+                  color: solid
+                      ? scheme.onPrimary
+                      : selected
+                          ? scheme.onPrimaryContainer
+                          : scheme.onSurfaceVariant,
                 ),
                 const SizedBox(width: 12),
                 Text(
                   destination.label,
-                  style: TextStyle(
-                    color:
-                        selected ? scheme.onPrimaryContainer : scheme.onSurface,
+                  style: (media.custom
+                          ? Theme.of(context).textTheme.titleMedium!
+                          : const TextStyle())
+                      .copyWith(
+                    color: solid
+                        ? scheme.onPrimary
+                        : selected
+                            ? scheme.onPrimaryContainer
+                            : scheme.onSurface,
                     fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
                   ),
                 ),
+                if (scroll && selected) ...[
+                  const Spacer(),
+                  Icon(Icons.diamond_outlined,
+                      size: 15, color: scheme.secondary)
+                ],
               ],
             ),
           ),
@@ -583,7 +625,8 @@ class _CompactShell extends StatelessWidget {
     final navigationColor = switch (state.section) {
       AppSection.home ||
       AppSection.music ||
-      AppSection.playlists =>
+      AppSection.playlists ||
+      AppSection.charts =>
         LumioTheme.audioColor(context),
       AppSection.video => LumioTheme.videoColor(context),
       AppSection.settings => scheme.primary,
@@ -602,8 +645,8 @@ class _CompactShell extends StatelessWidget {
         destinations: destinations
             .map(
               (destination) => NavigationDestination(
-                icon: Icon(destination.icon),
-                selectedIcon: Icon(destination.selectedIcon),
+                icon: ScrollIcon(destination.icon),
+                selectedIcon: ScrollIcon(destination.selectedIcon),
                 label: destination.label,
               ),
             )
@@ -667,6 +710,7 @@ class _ShellPagesState extends State<_ShellPages> {
             AppSection.home => MusicHomePage(state: state),
             AppSection.music => MusicLibraryPage(state: state),
             AppSection.playlists => PlaylistsPage(state: state),
+            AppSection.charts => ChartsPage(state: state),
             AppSection.video => VideoPage(state: state),
             AppSection.settings => SettingsPage(state: state),
           },

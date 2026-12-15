@@ -1,7 +1,7 @@
 import Foundation
 import CoreFoundation
 
-/// 仅修复有文件名佐证的旧中文标签，不猜测正常外文或改写媒体文件。
+/// 歌名与歌手要求文件名佐证，专辑可单独检查高置信度的乱码。
 enum LumioMetadataRepair {
   static func record(_ original: [String: Any]) -> [String: Any] {
     guard let path = original["path"] as? String else { return original }
@@ -17,7 +17,16 @@ enum LumioMetadataRepair {
       guard let value = candidates[field] else { return false }
       return filename.contains(value)
     }
-    guard confirmed else { return original }
+    guard confirmed else {
+      guard let album = candidates["album"], let raw = original["album"] as? String,
+            raw.unicodeScalars.filter({ (0x80...0xBF).contains($0.value) }).count >= 2,
+            album.unicodeScalars.filter({ isChinese($0.value) }).count >= 4,
+            raw.unicodeScalars.filter({ $0.value >= 0x80 }).count * 4 >= raw.unicodeScalars.count * 3
+      else { return original }
+      var result = original
+      result["album"] = album
+      return result
+    }
     var result = original
     for (field, value) in candidates { result[field] = value }
     return result

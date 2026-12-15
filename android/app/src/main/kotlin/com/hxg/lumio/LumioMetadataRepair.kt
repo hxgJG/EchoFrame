@@ -6,7 +6,7 @@ import java.nio.CharBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 
-/** Only repair reversible legacy Chinese tags corroborated by the filename. */
+/** 歌名与歌手要求文件名佐证，专辑可单独检查高置信度的乱码。 */
 internal object LumioMetadataRepair {
     fun record(original: Map<String, Any?>): Map<String, Any?> {
         val path = original["path"] as? String ?: return original
@@ -16,7 +16,11 @@ internal object LumioMetadataRepair {
             candidate(value)?.let { field to it }
         }.toMap()
         if (listOf("title", "artist").none { candidates[it]?.let(filename::contains) == true }) {
-            return original
+            val album = candidates["album"] ?: return original
+            val raw = original["album"] as? String ?: return original
+            if (raw.count { it.code in 0x80..0xBF } < 2 || album.count(::isChinese) < 4 ||
+                raw.count { it.code >= 0x80 } * 4 < raw.length * 3) return original
+            return original + ("album" to album)
         }
         return original + candidates
     }

@@ -39,7 +39,7 @@ Future<void> exportPortableBackup(
     builder: (context) => AlertDialog(
       title: const Text('导出迁移备份'),
       content: const Text(
-          '包含设置、歌词及草稿、字幕项目、歌单、收藏、播放记录和权重，支持 macOS 与 Android 互相恢复。\n\n不包含任何音视频或封面原文件，也不包含文件授权、设备安全私钥和云端应用密码。卸载会删除 App 内接收的媒体，请先另行保存这些文件。\n\n备份未加密。请选择卸载后仍可访问的位置，确认文件已保存后再迁移。应用数据最多 128 MiB。'),
+          '包含压缩封面、设置、歌词及草稿、字幕项目、歌单、收藏、播放记录和权重，支持 macOS 与 Android 互相恢复。\n\n不包含音视频原文件、文件授权、设备安全私钥和云端应用密码。卸载会删除 App 内接收的媒体，请先另行保存这些文件。\n\n备份未加密。请在接收设备更新忆光后恢复。元数据最多 128 MiB，含封面总计最多 2 GiB。'),
       actions: [
         TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -93,7 +93,7 @@ Future<void> confirmPortableBackupImport(BuildContext context,
       title: const Text('确认导入备份'),
       content: Text('${value.audioCount} 首音乐 · ${value.videoCount} 个视频\n'
           '${value.playlistCount} 个歌单 · ${value.projects.length} 个字幕项目\n'
-          '${value.metadataOnly ? '跨端应用数据包，不含音视频原文件' : '${value.files.length} 个应用内文件（${(value.byteLength / 1024 / 1024).toStringAsFixed(1)} MiB），旧版同平台备份'}\n\n'
+          '${value.metadataOnly ? '跨端应用数据包，${value.files.length} 张封面，不含音视频原文件' : '${value.files.length} 个应用内文件（${(value.byteLength / 1024 / 1024).toStringAsFixed(1)} MiB），旧版同平台备份'}\n\n'
           '将覆盖当前设置、歌单、歌词、收藏、播放记录和字幕项目，建议先备份当前数据。\n\n'
           '不删除本机媒体文件，不恢复旧设备安全码。导入后不自动播放；按指纹或明确的歌曲信息关联本机文件，未找到的记录保留，后续扫描时继续匹配。Android 会保留桌面端字幕项目数据，但不提供字幕工作台。'),
       actions: [

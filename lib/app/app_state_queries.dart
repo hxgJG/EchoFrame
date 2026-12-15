@@ -92,6 +92,7 @@ extension MediaQueryState on LumioAppState {
     final index = <String, MediaItem>{
       for (final item in _audioItems) item.id: item,
       for (final item in _videoItems) item.id: item,
+      ..._transientMedia,
     };
     _mediaByIdCache = index;
     _mediaByIdAudio = _audioItems;

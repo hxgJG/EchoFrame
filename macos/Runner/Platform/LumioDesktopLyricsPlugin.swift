@@ -76,6 +76,8 @@ final class LumioDesktopLyricsPlugin: NSObject, FlutterPlugin, NSWindowDelegate 
       if enabled && isAudio {
         ensurePanel()
         lyricsView?.applyAppearance(args)
+        lyricsView?.setCover(args["coverBytes"] as? FlutterStandardTypedData,
+          revision: args["coverRevision"] as? Int ?? 0)
         lyricsView?.setProgress((args["progress"] as? NSNumber)?.doubleValue ?? 0)
         lyricsView?.setControlsEnabled(args["canControl"] as? Bool ?? false)
         lyricsView?.calibrationMediaId = args["canCalibrate"] as? Bool == true
@@ -181,6 +183,7 @@ final class LumioDesktopLyricsPlugin: NSObject, FlutterPlugin, NSWindowDelegate 
   private func reconcileVisibility() {
     panel?.alphaValue = CGFloat(1 - transparency)
     guard enabled && isAudio && hasSnapshot else {
+      lyricsView?.setRotating(false)
       spectrum.setDesktopRequested(false)
       panel?.orderOut(nil)
       return
@@ -264,6 +267,9 @@ private final class LyricsView: NSView {
   private let titleLabel = NSTextField(labelWithString: "忆光 · 桌面歌词")
   private let currentLabel = NSTextField(wrappingLabelWithString: "等待播放音乐…")
   private let nextLabel = NSTextField(labelWithString: "")
+  private let cover = NSImageView()
+  private let disc = CALayer()
+  private var coverRevision: Int?
   private let lockButton = NSButton(title: "锁定", target: nil, action: nil)
   private let closeButton = NSButton(title: "关闭", target: nil, action: nil)
   private let previousButton = NSButton(title: "", target: nil, action: nil)
@@ -292,7 +298,7 @@ private final class LyricsView: NSView {
 
   override func hitTest(_ point: NSPoint) -> NSView? {
     let hit = super.hitTest(point)
-    if hit === titleLabel || hit === currentLabel || hit === nextLabel { return self }
+    if hit === titleLabel || hit === currentLabel || hit === nextLabel || hit === cover { return self }
     return hit
   }
 
@@ -314,6 +320,15 @@ private final class LyricsView: NSView {
     progressTrack.backgroundColor = ink.withAlphaComponent(0.12).cgColor
     progressFill.backgroundColor = ink.withAlphaComponent(0.65).cgColor
     layer?.addSublayer(progressLayer)
+    cover.wantsLayer = true
+    cover.isHidden = true
+    cover.setAccessibilityLabel("当前歌曲封面")
+    disc.contentsGravity = .resizeAspectFill
+    disc.masksToBounds = true
+    disc.borderWidth = 1
+    disc.borderColor = NSColor.white.withAlphaComponent(0.32).cgColor
+    cover.layer?.addSublayer(disc)
+    addSubview(cover)
     titleLabel.font = .systemFont(ofSize: 11, weight: .medium)
     titleLabel.textColor = ink.withAlphaComponent(0.8)
     titleLabel.lineBreakMode = .byTruncatingTail
@@ -417,11 +432,62 @@ private final class LyricsView: NSView {
     nextButton.frame = NSRect(x: bounds.width - 158, y: 3, width: 28, height: 22)
     lockButton.frame = NSRect(x: bounds.width - 122, y: 3, width: 52, height: 22)
     closeButton.frame = NSRect(x: bounds.width - 64, y: 3, width: 52, height: 22)
-    currentLabel.frame = NSRect(x: 16, y: 27, width: bounds.width - 32, height: 20)
-    nextLabel.frame = NSRect(x: 16, y: 49, width: bounds.width - 32, height: 16)
+    let inset: CGFloat = cover.isHidden ? 16 : 54
+    currentLabel.frame = NSRect(x: inset, y: 27, width: bounds.width - inset * 2, height: 20)
+    nextLabel.frame = NSRect(x: inset, y: 49, width: bounds.width - inset * 2, height: 16)
+    cover.frame = NSRect(x: bounds.width - 46, y: 28, width: 36, height: 36)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    disc.bounds = cover.bounds
+    disc.position = CGPoint(x: cover.bounds.midX, y: cover.bounds.midY)
+    disc.cornerRadius = cover.bounds.width / 2
+    CATransaction.commit()
+  }
+
+  func setCover(_ bytes: FlutterStandardTypedData?, revision: Int) {
+    guard revision != coverRevision else { return }
+    coverRevision = revision
+    let image = bytes.flatMap { NSImage(data: $0.data) }?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    disc.removeAnimation(forKey: "spin")
+    disc.contents = image
+    disc.speed = 0
+    disc.timeOffset = 0
+    disc.beginTime = 0
+    if image != nil {
+      let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+      spin.fromValue = 0
+      spin.toValue = 2 * Double.pi
+      spin.duration = 24
+      spin.repeatCount = .infinity
+      spin.timingFunction = CAMediaTimingFunction(name: .linear)
+      disc.add(spin, forKey: "spin")
+    }
+    CATransaction.commit()
+    cover.isHidden = image == nil
+    needsLayout = true
+  }
+
+  func setRotating(_ playing: Bool) {
+    guard !cover.isHidden, playing != (disc.speed != 0) else { return }
+    // 固定图层的本地时间，继续播放时从暂停角度恢复。
+    let now = CACurrentMediaTime()
+    if playing {
+      let offset = disc.timeOffset
+      disc.speed = 1
+      disc.timeOffset = 0
+      disc.beginTime = 0
+      disc.beginTime = disc.convertTime(now, from: nil) - offset
+    } else {
+      let offset = disc.convertTime(now, from: nil)
+      disc.speed = 0
+      disc.timeOffset = offset
+    }
   }
 
   func update(title: String, current: String, next: String, playing: Bool, locked: Bool) {
+    setRotating(playing)
     titleLabel.stringValue = title
     currentLabel.stringValue = current
     nextLabel.stringValue = next
@@ -476,7 +542,7 @@ private final class LyricsView: NSView {
     }
     if let border = color("borderColor") { layer?.borderColor = border.cgColor }
     if let foreground = color("foregroundColor") {
-      currentLabel.textColor = foreground
+      currentLabel.textColor = color("lyricColor") ?? foreground
       progressTrack.backgroundColor = foreground.withAlphaComponent(0.12).cgColor
       progressFill.backgroundColor = foreground.withAlphaComponent(0.65).cgColor
       let accent = color("spectrumAccentColor") ?? foreground

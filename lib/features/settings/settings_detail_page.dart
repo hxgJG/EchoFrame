@@ -10,6 +10,7 @@ import '../../platform/desktop_lyrics/desktop_lyrics_controller.dart';
 import '../../shared/widgets/content_width.dart';
 import '../../shared/widgets/lyrics_export_action.dart';
 import '../../shared/widgets/portable_backup_action.dart';
+import '../../shared/widgets/theme_art.dart';
 import '../music/lyric_library_page.dart';
 import 'settings_theme.dart';
 import 'webdav_backup_page.dart';
@@ -74,7 +75,18 @@ class SettingsDetailPage extends StatelessWidget {
                       items: LumioThemeCatalog.themes
                           .map(
                             (theme) => DropdownMenuItem(
-                                value: theme.id, child: Text(theme.label)),
+                                value: theme.id,
+                                child: Row(children: [
+                                  CustomPaint(
+                                      size: const Size(42, 24),
+                                      painter: ThemeArt(
+                                          theme.lightMedia.style,
+                                          scheme.brightness == Brightness.dark
+                                              ? theme.dark
+                                              : theme.light)),
+                                  const SizedBox(width: 8),
+                                  Flexible(child: Text(theme.label)),
+                                ])),
                           )
                           .toList(growable: false),
                       onChanged: (id) {
@@ -124,33 +136,35 @@ class SettingsDetailPage extends StatelessWidget {
                     onChanged: state.setLyricSpectrumEnabled,
                   ),
                   _spectrumColorTile(context),
-                  ListTile(
-                    leading: const Icon(Icons.color_lens_rounded),
-                    title: const Text('主题色'),
-                    subtitle:
-                        Text(_themeAccentLabel(state.settings.themeAccent)),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                    child: SegmentedButton<ThemeAccent>(
-                      segments: ThemeAccent.values
-                          .map(
-                            (accent) => ButtonSegment<ThemeAccent>(
-                              value: accent,
-                              icon: Icon(
-                                Icons.circle,
-                                color: scheme.brightness == Brightness.dark
-                                    ? LumioTheme.darkAccentColor(accent)
-                                    : LumioTheme.accentColor(accent),
-                              ),
-                            ),
-                          )
-                          .toList(growable: false),
-                      selected: <ThemeAccent>{state.settings.themeAccent},
-                      onSelectionChanged: (value) =>
-                          state.setThemeAccent(value.first),
+                  if (!LumioTheme.mediaColors(context).custom) ...[
+                    ListTile(
+                      leading: const Icon(Icons.color_lens_rounded),
+                      title: const Text('主题色'),
+                      subtitle:
+                          Text(_themeAccentLabel(state.settings.themeAccent)),
                     ),
-                  ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                      child: SegmentedButton<ThemeAccent>(
+                        segments: ThemeAccent.values
+                            .map(
+                              (accent) => ButtonSegment<ThemeAccent>(
+                                value: accent,
+                                icon: Icon(
+                                  Icons.circle,
+                                  color: scheme.brightness == Brightness.dark
+                                      ? LumioTheme.darkAccentColor(accent)
+                                      : LumioTheme.accentColor(accent),
+                                ),
+                              ),
+                            )
+                            .toList(growable: false),
+                        selected: <ThemeAccent>{state.settings.themeAccent},
+                        onSelectionChanged: (value) =>
+                            state.setThemeAccent(value.first),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ],
@@ -327,6 +341,19 @@ class SettingsDetailPage extends StatelessWidget {
               _SettingsCard(
                 children: <Widget>[
                   SwitchListTile(
+                      secondary: const Icon(Icons.album_outlined),
+                      title: const Text('自动补全专辑与封面'),
+                      subtitle: const Text(
+                          '启动、扫描和新歌入库时查询 QQ 音乐与网易云音乐。启用大模型后，缺少歌手或版本难辨时会发送曲目信息和候选专辑辅助选择，不发送音频。'),
+                      value: state.settings.autoArtwork,
+                      onChanged: state.toggleAutoArtwork),
+                  if (state.settings.autoArtwork && state.coverStatus != null)
+                    ListTile(
+                        title: Text(state.coverStatus!),
+                        trailing: TextButton(
+                            onPressed: state.refreshMissingArtwork,
+                            child: const Text('重新检查'))),
+                  SwitchListTile(
                     secondary: Icon(
                       state.settings.allowOnlineEnhancement
                           ? Icons.cloud_sync_rounded
@@ -344,7 +371,7 @@ class SettingsDetailPage extends StatelessWidget {
                         Icon(Icons.offline_pin_rounded, color: scheme.primary),
                     title: const Text('离线优先保护'),
                     subtitle: const Text(
-                      '关闭时零网络请求；已缓存内容仍可离线使用。',
+                      '关闭以上两项后不再联网补全，已缓存内容仍可离线使用。',
                     ),
                   ),
                 ],
@@ -810,7 +837,7 @@ class SettingsDetailPage extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             const Text(
-                                '跨端备份仅包含应用数据，不包含音视频和封面原文件。App 内接收的媒体请另行保存，卸载前务必确认。'),
+                                '跨端备份包含应用数据和压缩封面，不含音视频原文件。App 内接收的媒体请另行保存，卸载前务必确认。'),
                             const SizedBox(height: 8),
                             Wrap(spacing: 10, runSpacing: 10, children: [
                               FilledButton.icon(

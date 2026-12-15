@@ -111,6 +111,13 @@ extension SettingsState on LumioAppState {
     _notify();
   }
 
+  void toggleAutoArtwork(bool value) {
+    _settings = _settings.copyWith(autoArtwork: value);
+    _saveState();
+    unawaited(refreshMissingArtwork());
+    _notify();
+  }
+
   void toggleOnlineEnhancement(bool value) {
     _settings = _settings.copyWith(allowOnlineEnhancement: value);
     _saveState();

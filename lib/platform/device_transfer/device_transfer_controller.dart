@@ -701,6 +701,7 @@ class DeviceTransferController extends ChangeNotifier
     };
     var ownContext = app.transferImportContext;
     final artworkFiles = <String, File>{};
+    final duplicates = <String, String>{};
     _changed();
     try {
       for (final id in ordered) {
@@ -718,6 +719,7 @@ class DeviceTransferController extends ChangeNotifier
           if (duplicate != null) {
             await app.mergeTransferMetadata(
                 duplicate, resource, policy, ownContext);
+            duplicates[id] = duplicate.id;
             ownContext = app.transferImportContext;
             outcomes[id] = '相同内容已存在，未重复下载';
             completed++;
@@ -774,7 +776,8 @@ class DeviceTransferController extends ChangeNotifier
       for (final resource in map.values.where((r) => selected.contains(r.id))) {
         for (final id in resource.attachmentIds) {
           if (artworkFiles[id] case final file?)
-            await app.attachTransferArtwork(resource, file);
+            await app.attachTransferArtwork(resource, file,
+                verifiedDuplicateId: duplicates[resource.id]);
         }
       }
       message = _control!.isPaused

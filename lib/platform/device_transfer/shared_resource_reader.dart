@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +7,7 @@ import '../../core/device_transfer/transfer_host.dart';
 import '../../core/device_transfer/transfer_protocol.dart';
 import '../../core/lyrics/lyric_library.dart';
 import '../../core/models/media_item.dart';
+import '../media_library/artwork_loader.dart';
 
 class TransferShareChoice {
   const TransferShareChoice(
@@ -75,8 +75,6 @@ class SharedResourceReader implements TransferResourceReader {
     _tail = result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
     return result;
   }
-
-  static const _artworkChannel = MethodChannel('lumio/media_library');
 
   List<TransferShareChoice> get choices => [
         for (final item in mediaItems().where(isVisible))
@@ -172,27 +170,15 @@ class SharedResourceReader implements TransferResourceReader {
                   mediaId: item.id));
             }
             if (includeArtwork) {
-              var bytes = await _artworkChannel.invokeMethod<Uint8List>(
-                  'loadArtwork', {'mediaId': item.id, 'kind': item.kind.name});
-              if (bytes == null && item.artworkPath != null) {
-                final file = File(item.artworkPath!);
-                if (await file.exists() &&
-                    await file.length() <= 10 * 1024 * 1024)
-                  bytes = await file.readAsBytes();
-              }
-              if (bytes != null &&
-                  bytes.isNotEmpty &&
-                  bytes.length <= 10 * 1024 * 1024) {
+              final bytes = await artworkForSync(item);
+              if (bytes != null) {
                 final id = _id('artwork:${item.id}');
                 final resource = TransferResource(
                     id: id,
                     kind: TransferResourceKind.artwork,
                     byteLength: bytes.length,
                     sha256Digest: sha256.convert(bytes).toString(),
-                    extension:
-                        bytes.length > 3 && bytes[0] == 0x89 && bytes[1] == 0x50
-                            ? 'png'
-                            : 'jpg',
+                    extension: 'png',
                     metadata: _metadata(item));
                 _buffer(
                     id, _SharedEntry(resource, mediaId: item.id, bytes: bytes));

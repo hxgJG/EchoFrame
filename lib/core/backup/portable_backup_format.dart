@@ -245,6 +245,7 @@ Map<String, MediaItem> matchPortableMedia(List<MediaItem> pending,
 }
 
 MediaItem bindPortableMedia(MediaItem saved, MediaItem local) => local.copyWith(
+      artworkPath: saved.artworkPath,
       title: saved.title,
       artist: saved.artist,
       album: saved.album,

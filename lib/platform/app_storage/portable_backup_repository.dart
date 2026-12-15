@@ -13,6 +13,7 @@ import '../../core/models/lumio_settings.dart';
 import '../../core/models/media_item.dart';
 import '../../core/models/playlist.dart';
 import '../../core/subtitles/subtitle_project.dart';
+import '../media_library/artwork_loader.dart';
 
 const portableBackupLimit = 2 * 1024 * 1024 * 1024;
 const _metadataLimit = 128 * 1024 * 1024;
@@ -54,7 +55,32 @@ class PortableBackupRepository {
         .createTemp('export-');
     try {
       final path = '${directory.path}/Lumio-数据备份.zip';
+      final covers = <String, String>{};
+      if (version == 2) {
+        final seen = <String>{};
+        var staged = 0;
+        for (final raw in [
+          ...snapshot['audioItems'] as List,
+          ...snapshot['videoItems'] as List
+        ]) {
+          final item =
+              MediaItem.fromJson(Map<String, Object?>.from(raw as Map));
+          final bytes = await artworkForSync(item);
+          if (bytes == null) continue;
+          final digest = sha256.convert(bytes).toString();
+          covers['portable-${portableKey(item)}'] = digest;
+          if (!seen.add(digest)) continue;
+          staged += bytes.length;
+          if (seen.length > 9999 ||
+              staged > portableBackupLimit - _metadataLimit ||
+              staged * 2 + 64 * 1024 * 1024 >
+                  (environment['availableBytes'] as int))
+            throw const FormatException('封面超过备份容量或临时空间不足。');
+          await File('${directory.path}/$digest.png').writeAsBytes(bytes);
+        }
+      }
       await compute(_encodeBackup, {
+        'covers': covers,
         'snapshot': snapshot,
         'environment': environment,
         'platform': Platform.operatingSystem,
@@ -132,6 +158,28 @@ Future<void> _encodeBackup(Map<String, Object?> args) async {
   final files = <Map<String, Object?>>[];
   final paths = <String>{};
   var total = 0;
+  final covers = args['covers'] as Map<String, String>;
+  File stagedCover(String digest) =>
+      File('${File(args['path'] as String).parent.path}/$digest.png');
+  if (covers.isNotEmpty) {
+    for (final raw in [
+      ...state['audioItems'] as List,
+      ...state['videoItems'] as List
+    ]) {
+      final digest = covers[(raw as Map)['id']];
+      if (digest != null) raw['artworkPath'] = 'lumio-backup://cover/$digest';
+    }
+    for (final digest in covers.values.toSet()) {
+      final size = await stagedCover(digest).length();
+      total += size;
+      files.add({
+        'name': '${_token()}.png',
+        'originalPath': 'lumio-backup://cover/$digest',
+        'size': size,
+        'sha256': digest
+      });
+    }
+  }
   Future<void> add(String? path, {bool required = false}) async {
     if (path == null || path.isEmpty || paths.contains(path)) return;
     final name = path.split('/').last;
@@ -191,7 +239,7 @@ Future<void> _encodeBackup(Map<String, Object?> args) async {
     'format': 'lumio-data-backup',
     'version': version,
     if (version == 2) 'mediaMode': 'references',
-    if (version == 2) 'attachmentSchemaVersion': 1,
+    if (version == 2) 'attachmentSchemaVersion': covers.isEmpty ? 1 : 2,
     'platform': args['platform'],
     'createdAtMs': DateTime.now().millisecondsSinceEpoch,
     'state': state,
@@ -209,7 +257,9 @@ Future<void> _encodeBackup(Map<String, Object?> args) async {
     encoder.addArchiveFile(
         ArchiveFile.noCompress('lumio-backup.json', metadata.length, metadata));
     for (final entry in files) {
-      final file = File(entry['originalPath'] as String);
+      final file = version == 2
+          ? stagedCover(entry['sha256'] as String)
+          : File(entry['originalPath'] as String);
       if (await file.length() != entry['size']) {
         throw const FormatException('打包期间文件已改变，请重新导出。');
       }
@@ -296,14 +346,20 @@ Future<Map<String, Object?>> _readBackup(String path, String platform,
     final state = Map<String, Object?>.from(value['state'] as Map);
     _validateState(state);
     final files = value['files'] as List;
+    final coverRefs = <String>{};
     if (value['version'] == 2) {
       if (value['mediaMode'] != 'references' ||
-          value['attachmentSchemaVersion'] != 1 ||
-          files.isNotEmpty ||
-          entries.isNotEmpty) {
-        throw const FormatException('当前版本仅支持不含音视频附件的数据备份。');
+          value['attachmentSchemaVersion'] != (files.isEmpty ? 1 : 2)) {
+        throw const FormatException('不支持的跨端备份附件版本。');
       }
       validatePortableState(state);
+      for (final raw in [
+        ...state['audioItems'] as List,
+        ...state['videoItems'] as List
+      ]) {
+        final ref = (raw as Map)['artworkPath'];
+        if (ref != null) coverRefs.add(ref as String);
+      }
     }
     if (files.length != entries.length)
       throw const FormatException('备份文件清单不完整。');
@@ -319,10 +375,15 @@ Future<Map<String, Object?>> _readBackup(String path, String platform,
           !RegExp(_safeMediaName).hasMatch(name) ||
           !names.add(name) ||
           original is! String ||
-          !original.startsWith('/') ||
+          (value['version'] == 2
+              ? (!name.endsWith('.png') ||
+                  original != 'lumio-backup://cover/$digest' ||
+                  !coverRefs.remove(original))
+              : !original.startsWith('/')) ||
           original.contains('\x00') ||
           !paths.add(original) ||
           size is! int ||
+          (value['version'] == 2 && (size < 24 || size > 512 * 1024)) ||
           size < 0 ||
           digest is! String ||
           !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest) ||
@@ -331,6 +392,7 @@ Future<Map<String, Object?>> _readBackup(String path, String platform,
       }
       total += size;
     }
+    if (coverRefs.isNotEmpty) throw const FormatException('备份缺少关联封面。');
     if (total + bytes.length > portableBackupLimit ||
         (availableBytes != null && total + 64 * 1024 * 1024 > availableBytes)) {
       throw const FormatException('备份超过限制或恢复空间不足。');

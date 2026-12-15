@@ -312,7 +312,8 @@ extension MediaLibraryState on LumioAppState {
       emptyCompletedMessage: '没有找到或导入符合条件的本地媒体。',
     );
     // 重新扫描后封面可能与旧缓存不一致，清掉内存与磁盘缓存避免长期显示旧图。
-    unawaited(clearArtworkCache(disk: true));
+    unawaited(
+        clearArtworkCache(disk: true).then((_) => refreshMissingArtwork()));
     _isScanningLibrary = false;
     _saveState(
       partitions: const <AppStoragePartition>{
@@ -642,6 +643,7 @@ extension MediaLibraryState on LumioAppState {
         title: previous.title,
         artist: previous.artist,
         album: previous.album,
+        artworkPath: item.artworkPath ?? previous.artworkPath,
         lyricMatchAliases: rememberLyricAlias(previous, additional: {
           'title': item.title,
           'artist': item.artist,
@@ -676,6 +678,91 @@ extension MediaLibraryState on LumioAppState {
     _notify();
   }
 
+  String? get coverStatus => _coverStatus;
+
+  Future<void> refreshMissingArtwork() async {
+    final revision = ++_coverRevision;
+    _coverStatus = null;
+    await _checkArtwork(List.of(_audioItems), revision);
+  }
+
+  void _queueArtwork(MediaItem item) {
+    if (_disposed || item.kind != MediaKind.audio) return;
+    final revision = _coverRevision;
+    _pendingArtwork = _pendingArtwork.then((_) async {
+      final current = _findItem(item.id);
+      if (current != null)
+        await _checkArtwork([current], revision, report: false);
+    });
+  }
+
+  Future<void> _checkArtwork(List<MediaItem> tracks, int revision,
+      {bool report = true}) async {
+    bool active() => !_disposed && revision == _coverRevision;
+    final repo = _onlineEnhancementRepository;
+    if (!active() ||
+        repo is! FileOnlineEnhancementRepository ||
+        _audioItems.isEmpty) return;
+    var added = 0, missing = 0, checked = 0, albums = 0;
+    for (final item in tracks) {
+      if (!active()) return;
+      checked++;
+      try {
+        final key = artworkCacheKeyFor(
+            kind: item.kind.name,
+            mediaId: item.id,
+            artworkPath: item.artworkPath);
+        await artworkColorFor(key);
+        if (!_settings.autoArtwork) continue;
+        final local = await artworkCache.load(key);
+        if (!active()) return;
+        final needsCover = local == null || local.isEmpty;
+        final needsAlbum = missingAlbum(item.album);
+        final needsArtist = missingArtist(item.artist);
+        if (!needsCover && !needsAlbum && !needsArtist) continue;
+        if (needsCover) missing++;
+        if (report) {
+          _coverStatus =
+              '已检查 $checked/${tracks.length} 首，补全 $albums 个专辑名、$added 张封面';
+          _notify();
+        }
+        final match = await repo.findAlbum(item, needsCover, active,
+            advise: _settings.aiConfigured
+                ? (choices) => _selectAlbum(item, choices)
+                : null);
+        if (!active()) return;
+        final current = _findItem(item.id);
+        if (match == null ||
+            current == null ||
+            current.title != item.title ||
+            current.artist != item.artist ||
+            current.album != item.album ||
+            current.artworkPath != item.artworkPath) continue;
+        if (!needsAlbum &&
+            match.path == null &&
+            !(needsArtist && match.artist != null)) continue;
+        _replaceItem(current.copyWith(
+            artist: needsArtist ? match.artist : null,
+            album: needsAlbum ? match.album : null,
+            artworkPath: match.path));
+        if (match.path != null) added++;
+        if (needsAlbum) albums++;
+        _saveState(partitions: const {AppStoragePartition.library});
+        _notify();
+        if (match.path != null)
+          await artworkColorFor(artworkCacheKeyFor(
+              kind: item.kind.name, mediaId: item.id, artworkPath: match.path));
+      } on Exception {
+        // 单曲文件或网络异常不阻断其余曲目。
+      }
+    }
+    if (report && active() && _settings.autoArtwork) {
+      _coverStatus =
+          '检查 ${tracks.length} 首，补全 $albums 个专辑名、$added 张封面，仍有 ${missing - added} 首缺图';
+      _notify();
+    }
+  }
+
   Future<void> _loadOnlineEnhancement(MediaItem item) async {
     if (!_onlineEnhancementRequests.add(item.id)) {
       return;
@@ -699,7 +786,7 @@ extension MediaLibraryState on LumioAppState {
         lyrics: current.lyrics.isEmpty && fetchedLyrics.isNotEmpty
             ? fetchedLyrics
             : current.lyrics,
-        artworkPath: enhancement.artworkPath,
+        artworkPath: current.artworkPath ?? enhancement.artworkPath,
       );
       _replaceItem(updated);
       _saveState(

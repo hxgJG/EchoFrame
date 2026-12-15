@@ -5,6 +5,7 @@ import '../../app/theme_catalog.dart';
 import '../../shared/widgets/content_width.dart';
 import '../../shared/widgets/section_header.dart';
 import '../device_transfer/device_transfer_page.dart';
+import 'ai_settings_page.dart';
 import 'app_update_page.dart';
 import 'settings_detail_page.dart';
 import 'settings_theme.dart';
@@ -54,6 +55,21 @@ class SettingsPage extends StatelessWidget {
                               Icons.tune_rounded, '速度、均衡器、定时器与歌词偏移'),
                           _category(context, SettingsCategory.enhancement,
                               Icons.cloud_off_rounded, '封面与歌词联网补全、离线保护'),
+                        ]),
+                      ),
+                      const SectionHeader(title: '智能辅助'),
+                      Card(
+                        child: Column(children: [
+                          _entry(
+                              title: '智能辅助',
+                              subtitle: state.settings.aiConfigured
+                                  ? '已开启 · ${state.settings.aiDisplayName.isNotEmpty ? state.settings.aiDisplayName : state.settings.aiModel}'
+                                  : '大模型候选排序、失败决策与关键词重解',
+                              icon: Icons.auto_awesome_rounded,
+                              onTap: () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                      builder: (_) =>
+                                          AiSettingsPage(state: state)))),
                         ]),
                       ),
                       const SectionHeader(title: '媒体与数据'),

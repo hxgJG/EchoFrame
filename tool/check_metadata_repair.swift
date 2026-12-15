@@ -23,6 +23,11 @@ struct MetadataRepairChecks {
     let restored = LumioMetadataRepair.library(["audioItems": [original], "themeMode": "dark"])
     precondition((restored["audioItems"] as? [[String: Any]])?.first?["title"] as? String == "晚秋")
     precondition(restored["themeMode"] as? String == "dark")
+    let track = ["path": "/Music/Seasons In The Sun.mp3", "title": "Seasons In The Sun",
+                 "artist": "WestLife", "album": "ÊÀ½çÉÏ×î¶¯ÌýµÄ¸è³¬¼¶Ììô¥ÏµÁÐºÏ¼¯ ÉÏ"]
+    let fixed = LumioMetadataRepair.record(track)
+    precondition(fixed["album"] as? String == "世界上最动听的歌超级天籁系列合集 上")
+    precondition(fixed["artist"] as? String == track["artist"] && fixed["title"] as? String == track["title"])
     print("Metadata repair checks passed")
   }
 }

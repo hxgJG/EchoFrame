@@ -37,7 +37,7 @@ extension PortableBackupState on LumioAppState {
       final path = await PortableBackupRepository().export(snapshot);
       _backupStatusMessage = path == null
           ? '已取消导出，尚未保存外部备份。'
-          : '跨端数据备份已保存。不含任何音视频或封面原文件；卸载前请另行保存 App 内接收的媒体。';
+          : '跨端数据备份已保存，包含压缩封面。卸载前请另行保存 App 内接收的音视频。';
       return path;
     } finally {
       endPortableBackup();
@@ -200,10 +200,12 @@ extension PortableBackupState on LumioAppState {
         for (final key in ['audioItems', 'videoItems']) {
           final list = snapshot[key] as List;
           final ids = list.map((raw) => (raw as Map)['id']).toSet();
-          list.addAll((index['items'] as List).where((raw) =>
-              (raw as Map)['kind'] ==
-                  (key == 'audioItems' ? 'audio' : 'video') &&
-              !ids.contains(raw['id'])));
+          for (final raw in (index['items'] as List).whereType<Map>()) {
+            if (raw['kind'] == (key == 'audioItems' ? 'audio' : 'video') &&
+                !ids.contains(raw['id'])) {
+              list.add(Map<String, Object?>.from(raw));
+            }
+          }
         }
         final settings = snapshot['settings'] as Map;
         settings['includedFolders'] = _settings.includedFolders;

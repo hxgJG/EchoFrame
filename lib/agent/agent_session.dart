@@ -1,9 +1,11 @@
 import 'package:flutter/foundation.dart';
 
 import '../app/app_state.dart';
+import '../core/ai/ai_client.dart';
 import '../core/backup/portable_backup_format.dart';
 import '../core/models/media_item.dart';
 import '../core/models/playlist.dart';
+import 'agent_ai.dart';
 import 'agent_query.dart';
 
 class AgentReply {
@@ -15,6 +17,7 @@ class AgentReply {
     this.openVideo = false,
     this.selectionAction,
     this.selectionPlaylistName,
+    this.sideAction,
   });
 
   final String text;
@@ -24,6 +27,9 @@ class AgentReply {
   final bool openVideo;
   final AgentAction? selectionAction;
   final String? selectionPlaylistName;
+
+  /// 需要界面执行的一次性操作（打开榜单、在线下载）。
+  final AgentSideAction? sideAction;
 }
 
 class AgentActionPlan {
@@ -110,11 +116,70 @@ class AgentSession {
 
   AgentReply submit(String input) {
     _pending = null;
+    if (_ruleSideAction(input) case final side?) return side;
     final parsed = _parser.parse(input, previousQuery: _previousQuery);
     final intent = parsed.intent;
     if (intent == null) {
       return _restoreCandidates(AgentReply(parsed.message ?? '请试试页面上的示例。'));
     }
+    return _runIntent(intent);
+  }
+
+  /// 不依赖模型也能执行的固定说法：打开榜单、在线下载。
+  static final _charts =
+      RegExp(r'^(?:打开|看看|查看|来)?\s*(?:一下)?\s*(?:今天|今日|每日)?\s*的?\s*'
+          r'(热歌榜|新歌榜|飙升榜|榜单|排行榜)');
+  static final _download =
+      RegExp(r'^(?:帮我|请|给我|麻烦)?\s*(?:下载|下)\s*(?:一下|一首|歌曲)?\s*(.+)$');
+
+  AgentReply? _ruleSideAction(String input) {
+    final text = input.trim().replaceFirst(RegExp(r'[。！!]+$'), '');
+    final charts = _charts.firstMatch(text);
+    if (charts != null) {
+      return const AgentReply('已打开每日榜单。', sideAction: AgentOpenCharts());
+    }
+    final download = _download.firstMatch(text);
+    if (download != null) {
+      final rest = download.group(1)!.trim();
+      String title;
+      String artist = '';
+      final quoted = RegExp(r'《([^》]+)》\s*(.*)').firstMatch(rest);
+      if (quoted != null) {
+        title = quoted.group(1)!.trim();
+        artist = quoted.group(2)!.trim();
+      } else {
+        final parts = rest
+            .split(RegExp(r'[\s，,、]+'))
+            .where((part) => part.isNotEmpty)
+            .toList();
+        if (parts.isEmpty) return null;
+        title = parts.first;
+        artist = parts.skip(1).join(' ').trim();
+      }
+      if (title.isEmpty) return null;
+      return AgentReply('正在下载「$title」。',
+          sideAction: AgentDownloadOnline(title: title, artist: artist));
+    }
+    return null;
+  }
+
+  /// 先交给内置大模型理解，失败时退回规则解析。
+  Future<AgentReply> submitWithAi(String input, AiClient client) async {
+    _pending = null;
+    final command = await AgentAiParser(client).parse(
+      input,
+      audioCount: _state.audioItems.length,
+      videoCount: _state.videoItems.length,
+      hasPreviousQuery: _previousQuery != null,
+      currentTitle: _state.currentItem?.title,
+      playing: _state.isPlaying,
+    );
+    if (command == null) return submit(input);
+    if (command.intent case final intent?) return _runIntent(intent);
+    return AgentReply(command.reply ?? '这条指令暂时无法执行。', sideAction: command.side);
+  }
+
+  AgentReply _runIntent(AgentIntent intent) {
     _candidates = null;
     final action = intent.action;
     if (action == AgentAction.pause || action == AgentAction.resume) {

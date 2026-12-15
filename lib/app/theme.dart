@@ -16,6 +16,8 @@ class LumioTheme {
       {ThemeAccent accent = ThemeAccent.blue,
       String themeId = LumioThemeCatalog.defaultId}) {
     final definition = LumioThemeCatalog.resolve(themeId);
+    if (definition.lightMedia.custom)
+      return _preset(definition.light, definition.lightMedia);
     final scheme = definition.light.copyWith(
       primary: accentColor(accent),
       onPrimary: Colors.white,
@@ -31,6 +33,8 @@ class LumioTheme {
       {ThemeAccent accent = ThemeAccent.blue,
       String themeId = LumioThemeCatalog.defaultId}) {
     final definition = LumioThemeCatalog.resolve(themeId);
+    if (definition.darkMedia.custom)
+      return _preset(definition.dark, definition.darkMedia);
     final seed = darkAccentColor(accent);
     final scheme = definition.dark.copyWith(
       primary: seed,
@@ -40,6 +44,96 @@ class LumioTheme {
       onPrimaryContainer: seed,
     );
     return _theme(scheme, definition.darkMedia);
+  }
+
+  static ThemeData _preset(ColorScheme colors, LumioMediaColors media) {
+    final base = _theme(colors, media);
+    final text = base.textTheme;
+    final design = media.style;
+    final pop = design == VisualStyle.pop;
+    final pulse = design == VisualStyle.pulse;
+    final cloud = design == VisualStyle.cloud;
+    TextStyle? title(TextStyle? style) => media.landscape
+        ? style?.copyWith(
+            fontFamily: 'Songti SC',
+            fontFamilyFallback: const ['STSong', 'Noto Serif CJK SC', 'serif'],
+            letterSpacing: .65,
+            fontWeight: FontWeight.w700)
+        : style?.copyWith(
+            fontFamily: switch (design) {
+              VisualStyle.tape => 'Georgia',
+              VisualStyle.pulse => 'Menlo',
+              VisualStyle.cloud => 'Avenir Next',
+              _ => null
+            },
+            letterSpacing: pulse
+                ? 1
+                : design == VisualStyle.mono
+                    ? -.35
+                    : .15,
+            fontWeight: pop
+                ? FontWeight.w900
+                : cloud
+                    ? FontWeight.w600
+                    : FontWeight.w700);
+    final OutlinedBorder shape = media.landscape || pulse
+        ? BeveledRectangleBorder(
+            borderRadius: pulse
+                ? const BorderRadius.only(
+                    topLeft: Radius.circular(10),
+                    bottomRight: Radius.circular(10))
+                : const BorderRadius.all(Radius.circular(5)))
+        : RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(design.radius));
+    final border = pop
+        ? BorderSide(color: colors.onSurface, width: 2)
+        : cloud
+            ? BorderSide.none
+            : BorderSide(color: colors.outlineVariant);
+    return base.copyWith(
+      textTheme: text.copyWith(
+          headlineLarge: title(text.headlineLarge),
+          headlineMedium: title(text.headlineMedium),
+          headlineSmall: title(text.headlineSmall),
+          titleLarge: title(text.titleLarge),
+          titleMedium: title(text.titleMedium),
+          titleSmall: title(text.titleSmall)),
+      appBarTheme: base.appBarTheme.copyWith(
+          titleTextStyle: title(base.appBarTheme.titleTextStyle),
+          iconTheme: IconThemeData(color: colors.primary)),
+      iconTheme: base.iconTheme.copyWith(color: colors.primary),
+      listTileTheme: ListTileThemeData(iconColor: colors.primary, shape: shape),
+      cardTheme: base.cardTheme.copyWith(shape: shape.copyWith(side: border)),
+      chipTheme: base.chipTheme.copyWith(shape: shape, side: border),
+      navigationBarTheme:
+          base.navigationBarTheme.copyWith(indicatorShape: shape),
+      dialogTheme: DialogThemeData(
+          shape: shape.copyWith(side: border),
+          titleTextStyle: title(text.titleLarge)),
+      popupMenuTheme: PopupMenuThemeData(shape: shape.copyWith(side: border)),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+          style: OutlinedButton.styleFrom(shape: shape)),
+      filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+              shape: shape,
+              backgroundColor: colors.primary,
+              foregroundColor: colors.onPrimary)),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+          style: SegmentedButton.styleFrom(
+              shape: shape,
+              selectedBackgroundColor: colors.primary,
+              selectedForegroundColor: colors.onPrimary)),
+      floatingActionButtonTheme:
+          base.floatingActionButtonTheme.copyWith(shape: shape),
+      dividerTheme: DividerThemeData(color: colors.outlineVariant),
+      sliderTheme: SliderThemeData(
+          trackHeight: pop || cloud
+              ? 7
+              : design == VisualStyle.mono
+                  ? 2
+                  : 3,
+          thumbColor: colors.secondary),
+    );
   }
 
   static Color accentColor(ThemeAccent accent) {

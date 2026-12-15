@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../app/theme.dart';
 import '../../core/models/media_item.dart';
 import '../../platform/media_library/artwork_loader.dart';
+import 'theme_art.dart';
 
 class MediaArtwork extends StatelessWidget {
   const MediaArtwork({
@@ -36,11 +37,13 @@ class MediaArtwork extends StatelessWidget {
       ),
       clipBehavior: Clip.antiAlias,
       child: FutureBuilder<Uint8List?>(
-        future: artworkCache.load(artworkCacheKeyFor(
-          kind: item.kind.name,
-          mediaId: item.id,
-          artworkPath: item.artworkPath,
-        )),
+        future: artworkForDisplay(
+            artworkCacheKeyFor(
+              kind: item.kind.name,
+              mediaId: item.id,
+              artworkPath: item.artworkPath,
+            ),
+            size),
         builder: (context, snapshot) {
           final bytes = snapshot.data;
           if (bytes == null || bytes.isEmpty) {
@@ -74,6 +77,7 @@ class _ArtworkPlaceholder extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isVideo = item.kind == MediaKind.video;
+    final media = LumioTheme.mediaColors(context);
     final mediaColor = LumioTheme.mediaColor(item.kind, context);
     final background = scheme.brightness == Brightness.dark
         ? Color.alphaBlend(
@@ -97,22 +101,40 @@ class _ArtworkPlaceholder extends StatelessWidget {
             ),
           ),
         ),
-        Positioned(
-          right: -size * 0.18,
-          bottom: -size * 0.18,
-          child: Icon(
-            isVideo ? Icons.movie_rounded : Icons.graphic_eq_rounded,
-            color: mediaColor.withValues(alpha: 0.16),
-            size: size * 0.88,
+        if (media.custom && !media.landscape)
+          Padding(
+              padding: EdgeInsets.all(size * .04),
+              child: CustomPaint(painter: ThemeArt(media.style, scheme)))
+        else if (media.landscape)
+          Align(
+              alignment: Alignment.bottomCenter,
+              child: CustomPaint(
+                  size: Size(size, size * .48),
+                  painter: ThemeArt(media.style, scheme)))
+        else
+          Positioned(
+            right: -size * 0.18,
+            bottom: -size * 0.18,
+            child: Icon(
+              isVideo ? Icons.movie_rounded : Icons.graphic_eq_rounded,
+              color: mediaColor.withValues(alpha: 0.16),
+              size: size * 0.88,
+            ),
           ),
-        ),
-        Center(
-          child: Icon(
-            icon ?? (isVideo ? Icons.play_arrow_rounded : Icons.album_rounded),
-            color: mediaColor,
-            size: size * 0.42,
-          ),
-        ),
+        if (!media.custom || media.landscape)
+          Center(
+            child: Icon(
+              icon ??
+                  (isVideo ? Icons.play_arrow_rounded : Icons.album_rounded),
+              color: mediaColor,
+              size: size * 0.42,
+            ),
+          )
+        else if (icon != null || isVideo)
+          Align(
+              alignment: Alignment.bottomRight,
+              child: Icon(icon ?? Icons.movie_outlined,
+                  color: mediaColor, size: size * .23)),
       ],
     );
   }

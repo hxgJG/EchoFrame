@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../agent/agent_ai.dart';
 import '../../agent/agent_query.dart';
 import '../../agent/agent_session.dart';
 import '../../app/app_state.dart';
@@ -54,7 +55,8 @@ class _AssistantPageState extends State<AssistantPage> {
   static const _examples = [
     (Icons.music_note_outlined, '找最近添加的 10 首歌'),
     (Icons.favorite_border_rounded, '查找收藏的歌曲'),
-    (Icons.play_circle_outline_rounded, '继续看上次没看完的视频'),
+    (Icons.leaderboard_outlined, '看看今天的热歌榜'),
+    (Icons.download_rounded, '下载 晴天 周杰伦'),
   ];
 
   final _input = TextEditingController();
@@ -101,10 +103,14 @@ class _AssistantPageState extends State<AssistantPage> {
     });
   }
 
-  void _submit(String text) {
+  Future<void> _submit(String text) async {
     final request = text.trim();
     if (request.isEmpty) return;
-    final reply = _session.submit(request);
+    final client = widget.state.aiClient;
+    final reply = client == null
+        ? _session.submit(request)
+        : await _session.submitWithAi(request, client);
+    if (!mounted) return;
     setState(() {
       _recordReply(reply);
       _messages.add((text: request, fromUser: true));
@@ -113,6 +119,40 @@ class _AssistantPageState extends State<AssistantPage> {
       _playbackRequest = null;
     });
     _focus.unfocus();
+    _scrollToLatest();
+    if (reply.sideAction case final side?) await _runSideAction(side);
+  }
+
+  /// 执行助手解析出的一次性动作：打开榜单、在线下载。
+  Future<void> _runSideAction(AgentSideAction action) async {
+    final state = widget.state;
+    switch (action) {
+      case AgentOpenCharts():
+        if (!widget.isHome && mounted) {
+          await Navigator.of(context).maybePop();
+        }
+        state.selectSection(AppSection.charts);
+      case AgentDownloadOnline(:final title, :final artist):
+        _appendMessage('正在下载「$title」…');
+        try {
+          final item = await state.downloadOnlineSong(
+            title,
+            artist,
+            onStatus: (message) => _appendMessage('$message · $title'),
+          );
+          if (!mounted) return;
+          _appendMessage('已加入音乐库：${item.title}');
+        } catch (error) {
+          if (!mounted) return;
+          _appendMessage(
+              '下载失败：${error is FormatException ? error.message : error}');
+        }
+    }
+  }
+
+  void _appendMessage(String text) {
+    if (!mounted) return;
+    setState(() => _messages.add((text: text, fromUser: false)));
     _scrollToLatest();
   }
 
@@ -218,11 +258,24 @@ class _AssistantPageState extends State<AssistantPage> {
                       fontWeight: FontWeight.w800,
                     )),
                 const SizedBox(height: 8),
-                Text('查找本地音乐和视频，接续播放或整理歌单。',
+                Text(
+                    state.aiClient == null
+                        ? '查找本地音乐和视频，接续播放或整理歌单。'
+                        : '查找本地音乐和视频，也能搜索下载在线歌曲、打开榜单。',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: colors.onSurfaceVariant,
                     )),
+                const SizedBox(height: 8),
+                Text(
+                  state.aiClient == null
+                      ? '开启 设置 → 智能辅助 后，支持「下载 晴天 周杰伦」「打开飙升榜」等更自由的说法。'
+                      : '已接入智能辅助：可以直接说「下载 晴天 周杰伦」「打开飙升榜」，也可以描述得随意一些。',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
                 const SizedBox(height: 24),
                 _buildComposer(context),
                 const SizedBox(height: 12),

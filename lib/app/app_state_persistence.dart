@@ -4,6 +4,11 @@ part of 'app_state.dart';
 extension PersistenceState on LumioAppState {
   Future<void> createBackup() async {
     final snapshot = _snapshotState();
+    // API Key 只留在本机：备份可能上传云端或被导出。
+    final settings = snapshot['settings'];
+    if (settings is Map<String, Object?>) {
+      settings.remove('aiApiKey');
+    }
     if (platformCapabilities.supportsSubtitleEditing) {
       try {
         snapshot['subtitleProjects'] =
@@ -67,6 +72,7 @@ extension PersistenceState on LumioAppState {
       await _refreshMediaSources();
     } finally {
       _lyricLibraryReady = true;
+      if (!_disposed) unawaited(refreshMissingArtwork());
       if (!_disposed) _notify();
       if (!_disposed) {
         await _mediaLibraryRepository
@@ -128,7 +134,11 @@ extension PersistenceState on LumioAppState {
         .toList(growable: false);
     final settings = json['settings'];
     if (settings is Map<Object?, Object?>) {
-      _settings = LumioSettings.fromJson(settings.cast<String, Object?>());
+      final restored = LumioSettings.fromJson(settings.cast<String, Object?>());
+      // 备份不含 API Key，恢复时保留本机已有的 Key。
+      _settings = restored.aiApiKey.isEmpty && _settings.aiApiKey.isNotEmpty
+          ? restored.copyWith(aiApiKey: _settings.aiApiKey)
+          : restored;
     }
     _musicSort = _enumFromName(
       MusicSort.values,

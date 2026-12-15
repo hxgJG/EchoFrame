@@ -135,6 +135,8 @@ class _SearchPageState extends State<SearchPage> {
                             _importSong(state, song, download),
                         saveLyrics: (song, lyrics) =>
                             _saveLyrics(state, song, lyrics),
+                        advisor: state.downloadAdvisor,
+                        rewriteKeyword: state.rewriteSearchKeyword,
                       ),
                       const SliverToBoxAdapter(child: SizedBox(height: 24)),
                     ],

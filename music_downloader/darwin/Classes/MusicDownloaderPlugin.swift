@@ -26,6 +26,7 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
   private var clicked = false
   private var preparingSong = false
   private var attemptedLogin = false
+  private var signedDownloadStarted = false
   private var returnedToShare = false
   #if os(iOS)
   private var panel: UINavigationController?
@@ -126,6 +127,7 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     preparingSong = false
     attemptedLogin = false
     returnedToShare = false
+    signedDownloadStarted = false
     waitFor(20)
     probe = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self, weak web] _ in
       if let web { self?.inspectPage(web, url: url, script: script, path: path) }
@@ -173,7 +175,11 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
       case "expired": self.fail("expired", "下载链接已失效或文件已移除。")
       case "ambiguous": self.fail("ambiguous", "未能确定要下载的音频文件。")
       case "client": self.fail("clientRequired", "该歌曲暂时无法在应用内下载。")
-      default: break
+      default:
+        // The site builds its download with a script-triggered navigation, which WebKit
+        // blocks without a user gesture. The page script reads the signed file address and
+        // hands it over, so the download starts from the app instead.
+        self.startSignedDownload(status as? String, web: web)
       }
     }
   }
@@ -205,6 +211,19 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
           self.beginDownload(download, from: web)
         }
       }
+    }
+  }
+
+  private func startSignedDownload(_ status: String?, web: WKWebView) {
+    guard let status, status.hasPrefix("download:"),
+          let url = URL(string: String(status.dropFirst("download:".count))),
+          DownloadedAudio.trustedFile(url), !signedDownloadStarted else { return }
+    signedDownloadStarted = true
+    waitFor(25)
+    guard #available(iOS 14.5, macOS 11.3, *) else { return }
+    web.startDownload(using: URLRequest(url: url)) { [weak self, weak web] download in
+      guard let self, let web else { download.cancel { _ in }; return }
+      self.beginDownload(download, from: web)
     }
   }
 

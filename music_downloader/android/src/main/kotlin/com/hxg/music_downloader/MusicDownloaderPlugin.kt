@@ -112,6 +112,7 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
         private var dialog: AlertDialog? = null
         private var evaluating = false
         private var clicked = false
+        private var signedDownloadStarted = false
         private var preparingSong = false
         private var attemptedLogin = false
         private var returnedToShare = false
@@ -218,8 +219,23 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
                     "\"expired\"" -> fail("expired", "下载链接已失效或文件已移除。")
                     "\"ambiguous\"" -> fail("ambiguous", "未能确定要下载的音频文件。")
                     "\"client\"" -> fail("clientRequired", "该歌曲暂时无法在应用内下载。")
+                    else -> startSignedDownload(status)
                 }
             }
+        }
+
+        private fun startSignedDownload(status: String?) {
+            // The site opens its download with a script-driven navigation. The page script
+            // reads the signed address instead, so the app fetches the file itself.
+            if (signedDownloadStarted) return
+            val text = status?.let { JSONTokener(it).nextValue() as? String } ?: return
+            if (!text.startsWith("download:")) return
+            val source = text.removePrefix("download:")
+            if (!trustedDownload(source, direct = false)) return
+            signedDownloadStarted = true
+            clicked = true
+            waitFor(25_000)
+            beginDownload(source, web.settings.userAgentString, null, "audio/mpeg", -1)
         }
 
         private fun inspectSong(status: String?) {

@@ -4,6 +4,9 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../media_library/artwork_loader.dart';
+import '../media_library/cover_color.dart';
+
 class DesktopLyricsController extends ChangeNotifier {
   static const double maximumTransparency = 0.6;
   static const double defaultTransparency = 0;
@@ -20,6 +23,11 @@ class DesktopLyricsController extends ChangeNotifier {
   Map<String, Object> _appearance = const {};
   Map<String, Object>? _sent;
   Future<void>? _ready;
+  String? _coverKey;
+  Uint8List? _coverBytes;
+  int _coverRevision = 0;
+  Color? _cover;
+  int? _highlight;
 
   void initialize({
     required VoidCallback onPrevious,
@@ -103,14 +111,48 @@ class DesktopLyricsController extends ChangeNotifier {
     unawaited(_flush());
   }
 
-  void publish(Map<String, Object> snapshot) {
+  void publish(Map<String, Object> snapshot, {String? artworkKey}) {
+    if (_coverKey != artworkKey) {
+      _coverKey = artworkKey;
+      _coverBytes = null;
+      _coverRevision++;
+      _cover = null;
+      _highlight = null;
+      if (artworkKey != null) unawaited(_loadCover(artworkKey));
+    }
     _latest = {...snapshot, ..._appearance};
     if (supported && enabled && error == null) unawaited(_flush());
+  }
+
+  Future<void> _loadCover(String key) async {
+    try {
+      final revision = _coverRevision;
+      final bytes = await artworkForDisplay(key, 56);
+      if (_disposed || revision != _coverRevision || bytes == null) return;
+      _coverBytes = bytes;
+      _coverRevision++;
+      if (enabled && error == null) unawaited(_flush());
+      final color = await coverColor(bytes);
+      if (_disposed || !identical(bytes, _coverBytes) || color == null) return;
+      _cover = color;
+      _updateHighlight();
+      if (enabled && error == null) unawaited(_flush());
+    } on Exception {
+      // 封面不可读时沿用主题色。
+    }
+  }
+
+  void _updateHighlight() {
+    final cover = _cover, background = _appearance['backgroundColor'];
+    _highlight = cover != null && background is int
+        ? readableLyricColor(cover, Color(background)).toARGB32()
+        : null;
   }
 
   void setAppearance(Map<String, Object> appearance) {
     if (!supported || mapEquals(_appearance, appearance)) return;
     _appearance = appearance;
+    _updateHighlight();
     if (_latest.isEmpty) return;
     _latest = {..._latest, ...appearance};
     if (enabled && error == null) unawaited(_flush());
@@ -121,9 +163,19 @@ class DesktopLyricsController extends ChangeNotifier {
     _sending = true;
     try {
       // 合并变化后的歌词和量化进度快照，不逐动画帧刷新原生窗口。
-      while (!_disposed && enabled && !mapEquals(_sent, _latest)) {
-        final snapshot = _latest;
-        await _channel.invokeMethod<void>('update', snapshot);
+      while (!_disposed && enabled) {
+        final snapshot = {
+          ..._latest,
+          'coverRevision': _coverRevision,
+          if (_highlight != null && _latest['activeLine'] == true)
+            'lyricColor': _highlight!
+        };
+        if (mapEquals(_sent, snapshot)) break;
+        await _channel.invokeMethod<void>('update', {
+          ...snapshot,
+          if (_sent?['coverRevision'] != _coverRevision && _coverBytes != null)
+            'coverBytes': _coverBytes!,
+        });
         _sent = snapshot;
       }
     } catch (_) {
