@@ -216,6 +216,18 @@ class _AssistantPageState extends State<AssistantPage> {
       _appendLocalReply(request, scriptReply);
       return;
     }
+    final appUpdateReply = await _session.upgradeApp(request);
+    if (!mounted) return;
+    if (appUpdateReply != null) {
+      _appendLocalReply(request, appUpdateReply);
+      return;
+    }
+    final versionReply = await _session.currentVersion(request);
+    if (!mounted) return;
+    if (versionReply != null) {
+      _appendLocalReply(request, versionReply);
+      return;
+    }
     final coverReply = await _session.changeCover(request);
     if (!mounted) return;
     if (coverReply != null) {

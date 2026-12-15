@@ -353,6 +353,33 @@ class AgentSession {
     return AgentReply('已回到《${song.title}》。');
   }
 
+  /// 「当前版本」：回答忆光自身的安装版本。
+  Future<AgentReply?> currentVersion(String input) async {
+    final text = input.trim();
+    if (!RegExp(r'版本').hasMatch(text)) return null;
+    if (RegExp(r'(升级|更新|升到|更新到)').hasMatch(text)) return null;
+    // 问的是歌曲/专辑/文件的版本时不抢答。
+    if (RegExp(r'(歌|专辑|MV|mv|视频|文件|榜单)').hasMatch(text)) return null;
+    final asks =
+        RegExp(r'(当前|现在|这个|我的|软件|应用|App|app|忆光)?\s*版本').hasMatch(text) ||
+            RegExp(r'(什么版本|哪个版本|版本是多少|版本号)').hasMatch(text);
+    if (!asks) return null;
+    return AgentReply(await _state.describeCurrentVersion());
+  }
+
+  /// 「升级到最新版本」：检查、下载并交给系统安装。
+  Future<AgentReply?> upgradeApp(String input) async {
+    final text = input.trim();
+    if (RegExp(r'(歌词|封面|媒体库|榜单|缩略图)').hasMatch(text)) return null;
+    final wants = RegExp(r'(升级|更新|升到|更新到).{0,10}(版本|软件|应用|App|app|忆光|最新)')
+            .hasMatch(text) ||
+        RegExp(r'(检查|看看|有没有).{0,6}更新').hasMatch(text) ||
+        RegExp(r'最新版本').hasMatch(text);
+    if (!wants) return null;
+    final message = await _state.upgradeToLatest();
+    return AgentReply(message);
+  }
+
   /// 「换一个封面」：联网找一张与当前不同的专辑封面并应用。
   Future<AgentReply?> changeCover(String input) async {
     final text = input.trim();
