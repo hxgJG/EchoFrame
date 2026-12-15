@@ -21,6 +21,19 @@ Future<void> main(List<String> args) async {
   if (dirty && !preview)
     throw StateError('正式发布必须使用已提交的干净源码；本地验收可加 --local-preview，但不可上传预览附件。');
   final sourceCommit = await run('git', ['rev-parse', 'HEAD']);
+  final worktrees = (await run('git', ['worktree', 'list', '--porcelain']))
+      .split('\n')
+      .where((line) => line.startsWith('worktree '))
+      .map((line) => line.substring('worktree '.length).trim())
+      .where((path) => path != Directory.current.resolveSymbolicLinksSync())
+      .toList(growable: false);
+  if (worktrees.isNotEmpty) {
+    stdout.writeln('提示：仓库还有 ${worktrees.length} 份额外 worktree，发布完成后可运行 '
+        '`dart run tool/clean_worktrees.dart` 清理，只保留当前检出：');
+    for (final path in worktrees) {
+      stdout.writeln('  $path');
+    }
+  }
   if (!preview) {
     // Always rebuild a formal release from the clean commit, never label stale build output with a new commit.
     for (final target in ['apk', 'macos']) {

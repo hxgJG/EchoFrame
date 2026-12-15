@@ -83,7 +83,6 @@ final class LumioDesktopLyricsPlugin: NSObject, FlutterPlugin, NSWindowDelegate 
         lyricsView?.calibrationMediaId = args["canCalibrate"] as? Bool == true
           ? args["mediaId"] as? String : nil
         lyricsView?.update(
-          title: String((args["title"] as? String ?? "忆光").prefix(300)),
           current: String((args["current"] as? String ?? "").prefix(1024)),
           next: String((args["next"] as? String ?? "").prefix(1024)),
           playing: args["playing"] as? Bool ?? false,
@@ -486,9 +485,8 @@ private final class LyricsView: NSView {
     }
   }
 
-  func update(title: String, current: String, next: String, playing: Bool, locked: Bool) {
+  func update(current: String, next: String, playing: Bool, locked: Bool) {
     setRotating(playing)
-    titleLabel.stringValue = title
     currentLabel.stringValue = current
     nextLabel.stringValue = next
     let playLabel = playing ? "暂停" : "播放"
@@ -574,8 +572,18 @@ private final class LyricsView: NSView {
         CATransaction.commit()
       }
     }
+    let title = String((args["title"] as? String ?? "忆光").prefix(300))
+    let secondary = color("secondaryColor") ?? .secondaryLabelColor
+    let text = NSMutableAttributedString(string: title, attributes: [
+      .foregroundColor: secondary, .font: titleLabel.font ?? NSFont.systemFont(ofSize: 11)
+    ])
+    // Dart 的字符串长度和 NSRange 均以 UTF-16 计数，歌名中也可以含有分隔点。
+    if let start = args["songTitleStart"] as? Int, start >= 0, start < text.length,
+       let tint = color("songTitleColor") {
+      text.addAttribute(.foregroundColor, value: tint, range: NSRange(location: start, length: text.length - start))
+    }
+    if !titleLabel.attributedStringValue.isEqual(to: text) { titleLabel.attributedStringValue = text }
     if let secondary = color("secondaryColor") {
-      titleLabel.textColor = secondary
       nextLabel.textColor = secondary
     }
     if let dark = args["dark"] as? Bool {

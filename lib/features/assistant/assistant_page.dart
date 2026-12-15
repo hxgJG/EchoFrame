@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../../agent/agent_ai.dart';
@@ -7,7 +11,10 @@ import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../core/models/lumio_settings.dart';
 import '../../core/models/media_item.dart';
+import '../../platform/assistant/assistant_history_store.dart';
+import '../../platform/attachments/attachment_picker.dart';
 import '../../shared/widgets/content_width.dart';
+import '../music/lyric_calibration_dialog.dart';
 import '../music/now_playing_page.dart';
 import 'home_mode_button.dart';
 
@@ -67,6 +74,94 @@ class _AssistantPageState extends State<AssistantPage> {
   AgentReply? _reply;
   String _lastRequest = '';
   ({int revision, String id})? _playbackRequest;
+  final _attachments = <PickedAttachment>[];
+  String? _attachmentStatus;
+  final _history = const AssistantHistoryStore();
+  List<AssistantMessageRecord> _previousSession = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadHistory());
+  }
+
+  /// 启动时把上次的会话归档，本次从空会话开始，但可以回看上次内容。
+  Future<void> _loadHistory() async {
+    await _history.archiveCurrent();
+    final previous = await _history.loadPrevious();
+    if (mounted) setState(() => _previousSession = previous);
+  }
+
+  void _persistHistory() {
+    if (_messages.isEmpty) return;
+    final now = DateTime.now();
+    unawaited(_history.saveCurrent([
+      for (final message in _messages)
+        AssistantMessageRecord(
+            text: message.text, fromUser: message.fromUser, at: now),
+    ]));
+  }
+
+  void _showPreviousSession() {
+    final records = _previousSession;
+    showDialog<void>(
+      context: context,
+      builder: (context) {
+        final theme = Theme.of(context);
+        return AlertDialog(
+          title: const Text('上次会话'),
+          content: SizedBox(
+            width: 520,
+            height: 420,
+            child: ListView.separated(
+              itemCount: records.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 8),
+              itemBuilder: (context, index) {
+                final record = records[index];
+                return Align(
+                  alignment: record.fromUser
+                      ? AlignmentDirectional.centerEnd
+                      : AlignmentDirectional.centerStart,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: record.fromUser
+                          ? theme.colorScheme.primaryContainer
+                          : theme.colorScheme.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(record.text),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${record.fromUser ? '你' : '忆光'} · '
+                          '${record.at.hour.toString().padLeft(2, '0')}:'
+                          '${record.at.minute.toString().padLeft(2, '0')}',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('关闭'),
+            ),
+          ],
+        );
+      },
+    );
+  }
 
   @override
   void dispose() {
@@ -90,6 +185,7 @@ class _AssistantPageState extends State<AssistantPage> {
   void _showReply(AgentReply reply) {
     setState(() => _recordReply(reply));
     _scrollToLatest();
+    _persistHistory();
   }
 
   void _scrollToLatest() {
@@ -105,7 +201,82 @@ class _AssistantPageState extends State<AssistantPage> {
 
   Future<void> _submit(String text) async {
     final request = text.trim();
+    if (request.isEmpty && _attachments.isEmpty) return;
+    if (_attachments.isNotEmpty && await _handleAttachments(request)) return;
     if (request.isEmpty) return;
+    final deviceReply = await _session.searchDeviceFiles(request);
+    if (!mounted) return;
+    if (deviceReply != null) {
+      _appendLocalReply(request, deviceReply);
+      return;
+    }
+    final scriptReply = await _session.convertLyricsScript(request);
+    if (!mounted) return;
+    if (scriptReply != null) {
+      _appendLocalReply(request, scriptReply);
+      return;
+    }
+    final coverReply = await _session.changeCover(request);
+    if (!mounted) return;
+    if (coverReply != null) {
+      _appendLocalReply(request, coverReply);
+      return;
+    }
+    final batchSongs = _session.batchMvSongs(request);
+    if (batchSongs != null) {
+      setState(() {
+        _messages.add((text: request, fromUser: true));
+        _input.clear();
+        _reply = null;
+      });
+      _persistHistory();
+      _scrollToLatest();
+      if (batchSongs.isEmpty) {
+        _appendMessage('这些歌都已经有 MV 了。');
+        return;
+      }
+      final summary =
+          await _session.runBatchMv(batchSongs, onProgress: _appendMessage);
+      if (!mounted) return;
+      _appendMessage(summary);
+      return;
+    }
+    final backReply = _session.backToSong(request);
+    if (backReply != null) {
+      _appendLocalReply(request, backReply);
+      return;
+    }
+    final upgradeReply = await _session.upgradeMv(request);
+    if (!mounted) return;
+    if (upgradeReply != null) {
+      _appendLocalReply(request, upgradeReply);
+      return;
+    }
+    final downloadMvReply = await _session.downloadMv(request);
+    if (!mounted) return;
+    if (downloadMvReply != null) {
+      _appendLocalReply(request, downloadMvReply);
+      return;
+    }
+    final playMvReply = _session.playMv(request);
+    if (playMvReply != null) {
+      _appendLocalReply(request, playMvReply);
+      return;
+    }
+    final mvReply = await _session.findMv(request);
+    if (!mounted) return;
+    if (mvReply != null) {
+      _appendLocalReply(request, mvReply);
+      return;
+    }
+    final calibrateReply = await _session.calibrateLyrics(request);
+    if (calibrateReply != null) {
+      _appendLocalReply(request, calibrateReply);
+      if (calibrateReply.sideAction case final side?) {
+        await _runSideAction(side);
+      }
+      return;
+    }
     final client = widget.state.aiClient;
     final reply = client == null
         ? _session.submit(request)
@@ -120,10 +291,179 @@ class _AssistantPageState extends State<AssistantPage> {
     });
     _focus.unfocus();
     _scrollToLatest();
+    _persistHistory();
     if (reply.sideAction case final side?) await _runSideAction(side);
   }
 
   /// 执行助手解析出的一次性动作：打开榜单、在线下载。
+  /// 处理输入框里的附件：图片设封面或问模型，歌词应用到当前歌曲，媒体入库。
+  Future<bool> _handleAttachments(String request) async {
+    final state = widget.state;
+    final attachments = List<PickedAttachment>.of(_attachments);
+    final lines = <String>[];
+    final asksCover = request.contains('封面');
+    final images = <PickedAttachment>[];
+    setState(() => _attachmentStatus = '正在处理附件…');
+    try {
+      for (final attachment in attachments) {
+        if (attachment.error case final error?) {
+          lines.add('${attachment.name}：$error');
+          continue;
+        }
+        switch (attachment.kind) {
+          case AttachmentKind.lyrics:
+            final bytes = attachment.bytes;
+            final item = state.currentItem;
+            if (item == null) {
+              lines.add('${attachment.name}：当前没有正在播放的歌曲，先播放一首再导入歌词。');
+            } else if (bytes == null) {
+              lines.add('${attachment.name}：没有读到文件内容。');
+            } else {
+              final result = await state.importOnlineLyrics(
+                mediaId: item.id,
+                lyricsText: utf8.decode(bytes, allowMalformed: true),
+              );
+              lines.add(result.message);
+            }
+          case AttachmentKind.media:
+            final path = attachment.path;
+            if (path == null || attachment.duration <= Duration.zero) {
+              lines.add('${attachment.name}：无法读取音视频时长，换一个文件试试。');
+              break;
+            }
+            try {
+              final item = await state.importOnlineAudio(
+                source: File(path),
+                gequbaoId: 'upload',
+                title: _titleFromName(attachment.name),
+                artist: '未知艺术家',
+                extension: attachment.extension,
+                duration: attachment.duration,
+                folder: '本地导入',
+              );
+              lines.add('已加入音乐库：${item.title}');
+            } on Object catch (error) {
+              lines.add('${attachment.name}：导入失败，${_describeError(error)}');
+            }
+          case AttachmentKind.image:
+            final bytes = attachment.bytes;
+            if (bytes == null) {
+              lines.add('${attachment.name}：没有读到图片内容。');
+            } else if (asksCover) {
+              final item = state.currentItem;
+              if (item == null) {
+                lines.add('${attachment.name}：当前没有正在播放的歌曲，先播放一首再设封面。');
+              } else {
+                lines.add(await state.applyCustomArtwork(item.id, bytes));
+              }
+            } else {
+              images.add(attachment);
+            }
+        }
+      }
+      if (images.isNotEmpty) {
+        final client = state.aiClient;
+        if (client == null) {
+          lines.add('未接入模型，图片暂时只能设为封面：可以说「用这张图做封面」。');
+        } else {
+          for (final image in images) {
+            final answer = await client.describeImage(
+              request.isEmpty ? '请描述这张图片，并说明它和音乐是否有关。' : request,
+              image.bytes!,
+              mime: _imageMime(image),
+            );
+            lines.add(answer ?? '模型没有返回结果，可能不支持图片输入。');
+          }
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _attachmentStatus = null);
+    }
+    if (!mounted) return true;
+    setState(() {
+      _messages
+          .add((text: request.isEmpty ? '（上传了附件）' : request, fromUser: true));
+      for (final line in lines) {
+        _messages.add((text: line, fromUser: false));
+      }
+      _attachments.clear();
+      _input.clear();
+      _reply = null;
+    });
+    _scrollToLatest();
+    _persistHistory();
+    return true;
+  }
+
+  String _titleFromName(String name) {
+    final dot = name.lastIndexOf('.');
+    final stem = dot > 0 ? name.substring(0, dot) : name;
+    return stem.trim().isEmpty ? '导入的媒体' : stem.trim();
+  }
+
+  String _imageMime(PickedAttachment attachment) =>
+      switch (attachment.extension) {
+        'jpg' || 'jpeg' => 'image/jpeg',
+        'webp' => 'image/webp',
+        'gif' => 'image/gif',
+        _ => 'image/png',
+      };
+
+  String _describeError(Object error) => switch (error) {
+        FormatException(:final message) => message,
+        StateError(:final message) => message,
+        _ => '$error',
+      };
+
+  Future<void> _showAttachMenu() async {
+    if (!AttachmentPicker.supported) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('当前平台暂不支持选择附件。')));
+      return;
+    }
+    final imagesOnly = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.image_outlined),
+              title: const Text('选择图片'),
+              subtitle: const Text('设为当前歌曲封面，或交给模型识别'),
+              onTap: () => Navigator.pop(context, true),
+            ),
+            ListTile(
+              leading: const Icon(Icons.attach_file_rounded),
+              title: const Text('选择文件'),
+              subtitle: const Text('LRC/TXT 歌词、音频或视频'),
+              onTap: () => Navigator.pop(context, false),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (imagesOnly == null || !mounted) return;
+    await _pickAttachments(imagesOnly: imagesOnly);
+  }
+
+  Future<void> _pickAttachments({required bool imagesOnly}) async {
+    try {
+      final picked = await AttachmentPicker.pick(imagesOnly: imagesOnly);
+      if (!mounted || picked.isEmpty) return;
+      setState(() {
+        for (final attachment in picked) {
+          if (_attachments.length >= 6) break;
+          _attachments.add(attachment);
+        }
+      });
+    } on Object catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('选择附件失败：${_describeError(error)}')));
+    }
+  }
+
   Future<void> _runSideAction(AgentSideAction action) async {
     final state = widget.state;
     switch (action) {
@@ -132,6 +472,19 @@ class _AssistantPageState extends State<AssistantPage> {
           await Navigator.of(context).maybePop();
         }
         state.selectSection(AppSection.charts);
+      case AgentCalibrateLyrics(:final mediaId, :final title):
+        final item = state.mediaForId(mediaId);
+        if (item == null) {
+          _appendMessage('《$title》已不在音乐库，无法校正。');
+          return;
+        }
+        if (!widget.isHome && mounted) {
+          await Navigator.of(context).maybePop();
+        }
+        if (!mounted) return;
+        // 校正面板针对当前播放的歌曲，指向别的歌时先切过去。
+        if (state.currentItem?.id != item.id) state.play(item);
+        await showLyricCalibration(context, state);
       case AgentDownloadOnline(:final title, :final artist):
         _appendMessage('正在下载「$title」…');
         try {
@@ -148,6 +501,20 @@ class _AssistantPageState extends State<AssistantPage> {
               '下载失败：${error is FormatException ? error.message : error}');
         }
     }
+  }
+
+  /// 本地规则直接完成的一问一答：立即上屏并落盘。
+  void _appendLocalReply(String request, AgentReply reply) {
+    setState(() {
+      _messages.add((text: request, fromUser: true));
+      _messages.add((text: reply.text, fromUser: false));
+      _lastRequest = request;
+      _input.clear();
+      _reply = null;
+    });
+    _focus.unfocus();
+    _scrollToLatest();
+    _persistHistory();
   }
 
   void _appendMessage(String text) {
@@ -177,6 +544,8 @@ class _AssistantPageState extends State<AssistantPage> {
       _playbackRequest = null;
       _input.clear();
     });
+    // 新会话也落盘，避免重启后又被当成上次会话。
+    unawaited(_history.saveCurrent(const []));
   }
 
   void _confirm(AgentActionPlan plan) {
@@ -202,6 +571,12 @@ class _AssistantPageState extends State<AssistantPage> {
       appBar: AppBar(
         title: Text(widget.isHome ? '智能体模式' : '忆光助手'),
         actions: [
+          if (_previousSession.isNotEmpty)
+            IconButton(
+              tooltip: '上次会话',
+              onPressed: _showPreviousSession,
+              icon: const Icon(Icons.history_rounded),
+            ),
           if (reply != null)
             IconButton(
               tooltip: '新会话',
@@ -215,7 +590,7 @@ class _AssistantPageState extends State<AssistantPage> {
         top: false,
         child: CenteredPageContent(
           maxWidth: 820,
-          child: reply == null
+          child: reply == null && _messages.isEmpty
               ? _buildWelcome(context)
               : _buildConversation(context, reply),
         ),
@@ -313,7 +688,7 @@ class _AssistantPageState extends State<AssistantPage> {
     });
   }
 
-  Widget _buildConversation(BuildContext context, AgentReply reply) {
+  Widget _buildConversation(BuildContext context, AgentReply? reply) {
     final colors = Theme.of(context).colorScheme;
     return Column(
       children: [
@@ -345,7 +720,7 @@ class _AssistantPageState extends State<AssistantPage> {
                     ),
                   ),
                 ),
-              _buildReply(context, reply),
+              if (reply != null) _buildReply(context, reply),
             ],
           ),
         ),
@@ -393,6 +768,18 @@ class _AssistantPageState extends State<AssistantPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (_attachments.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (var index = 0; index < _attachments.length; index++)
+                      _buildAttachmentChip(index),
+                  ],
+                ),
+              ),
             TextField(
               controller: _input,
               focusNode: _focus,
@@ -414,22 +801,31 @@ class _AssistantPageState extends State<AssistantPage> {
             ),
             Row(
               children: [
-                Icon(Icons.storage_rounded,
-                    size: 16, color: colors.onSurfaceVariant),
-                const SizedBox(width: 6),
+                IconButton(
+                  tooltip: '添加图片或文件',
+                  onPressed: _attachmentStatus == null ? _showAttachMenu : null,
+                  icon: const Icon(Icons.add_rounded),
+                ),
                 Expanded(
-                  child: Text('离线助手',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: colors.onSurfaceVariant,
-                      )),
+                  child: _attachmentStatus != null || _attachments.isNotEmpty
+                      ? Text(
+                          _attachmentStatus ??
+                              '发送时会处理这 ${_attachments.length} 个附件',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ))
+                      // 没有附件时保持安静，避免常驻无信息的标签。
+                      : const SizedBox.shrink(),
                 ),
                 ValueListenableBuilder(
                   valueListenable: _input,
                   builder: (context, value, _) => IconButton.filled(
                     tooltip: '发送',
-                    onPressed: value.text.trim().isEmpty
-                        ? null
-                        : () => _submit(value.text),
+                    onPressed:
+                        (value.text.trim().isEmpty && _attachments.isEmpty) ||
+                                _attachmentStatus != null
+                            ? null
+                            : () => _submit(value.text),
                     icon: const Icon(Icons.arrow_upward_rounded),
                   ),
                 ),
@@ -438,6 +834,32 @@ class _AssistantPageState extends State<AssistantPage> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildAttachmentChip(int index) {
+    final attachment = _attachments[index];
+    final bytes = attachment.bytes;
+    final icon = switch (attachment.kind) {
+      AttachmentKind.image => Icons.image_outlined,
+      AttachmentKind.lyrics => Icons.lyrics_outlined,
+      AttachmentKind.media => Icons.audio_file_outlined,
+    };
+    return InputChip(
+      avatar: attachment.kind == AttachmentKind.image && bytes != null
+          ? ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: Image.memory(bytes,
+                  width: 18, height: 18, fit: BoxFit.cover, cacheWidth: 36),
+            )
+          : Icon(icon, size: 18),
+      label: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 160),
+        child: Text(attachment.name, overflow: TextOverflow.ellipsis),
+      ),
+      onDeleted: _attachmentStatus == null
+          ? () => setState(() => _attachments.removeAt(index))
+          : null,
     );
   }
 

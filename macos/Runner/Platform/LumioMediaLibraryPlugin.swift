@@ -111,6 +111,19 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin {
         }
         self.finish(result, value: snapshot)
       }
+    case "searchDeviceFiles":
+      let arguments = call.arguments as? [String: Any] ?? [:]
+      let keyword = (arguments["keyword"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let limit = min(max(arguments["limit"] as? Int ?? 20, 1), 50)
+      guard !keyword.isEmpty else {
+        result([])
+        return
+      }
+      queue.async { [weak self] in
+        guard let self else { return }
+        let hits = self.searchDeviceFiles(keyword: keyword, limit: limit)
+        self.finish(result, value: hits)
+      }
     case "loadArtwork":
       guard let arguments = call.arguments as? [String: Any],
             let mediaID = arguments["mediaId"] as? String else {
@@ -660,6 +673,71 @@ final class LumioMediaLibraryPlugin: NSObject, FlutterPlugin {
   private func stableID(sourceID: String, relativePath: String) -> String {
     let digest = SHA256.hash(data: Data("\(sourceID)|\(relativePath)".utf8))
     return digest.map { String(format: "%02x", $0) }.joined()
+  }
+
+  /// 在当前设备可访问的媒体来源里按文件名找文件，供智能体回答「这台设备上有没有」。
+  ///
+  /// 只枚举用户已授权的来源和忆光自己的接收目录，并有条数上限，避免长时间扫描。
+  private func searchDeviceFiles(keyword: String, limit: Int) -> [[String: Any]] {
+    let audioExtensions: Set<String> = [
+      "mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "ogg", "opus", "wma",
+    ]
+    let videoExtensions: Set<String> = [
+      "mp4", "m4v", "mov", "mkv", "webm", "avi", "flv", "ts", "mpg", "mpeg",
+    ]
+    let maximumEntries = 40000
+    var roots: [URL] = []
+    var scoped: [URL] = []
+    for source in bookmarkStore.resolvedSources() {
+      guard let url = source.url else { continue }
+      if url.startAccessingSecurityScopedResource() { scoped.append(url) }
+      roots.append(url)
+    }
+    let received = LumioPaths.applicationSupportDirectory
+      .appendingPathComponent("device_transfer", isDirectory: true)
+      .appendingPathComponent("received", isDirectory: true)
+    if FileManager.default.fileExists(atPath: received.path) { roots.append(received) }
+    defer { for url in scoped { url.stopAccessingSecurityScopedResource() } }
+    guard !roots.isEmpty else { return [] }
+    let needle = keyword.folding(options: [.caseInsensitive, .diacriticInsensitive],
+                                locale: .current)
+    var hits: [[String: Any]] = []
+    var visited = 0
+    let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+    for root in roots {
+      guard let enumerator = FileManager.default.enumerator(
+        at: root,
+        includingPropertiesForKeys: keys,
+        options: [.skipsHiddenFiles, .skipsPackageDescendants]
+      ) else { continue }
+      for case let url as URL in enumerator {
+        visited += 1
+        if visited > maximumEntries || hits.count >= limit { break }
+        let name = url.lastPathComponent
+        guard name.folding(options: [.caseInsensitive, .diacriticInsensitive],
+                           locale: .current).contains(needle) else { continue }
+        let ext = url.pathExtension.lowercased()
+        let kind: String
+        if audioExtensions.contains(ext) {
+          kind = "audio"
+        } else if videoExtensions.contains(ext) {
+          kind = "video"
+        } else {
+          continue
+        }
+        let values = try? url.resourceValues(forKeys: Set(keys))
+        guard values?.isRegularFile == true else { continue }
+        hits.append([
+          "name": name,
+          "path": url.path,
+          "folder": url.deletingLastPathComponent().path,
+          "kind": kind,
+          "sizeBytes": values?.fileSize ?? 0,
+        ])
+      }
+      if hits.count >= limit { break }
+    }
+    return hits
   }
 
   private func loadArtwork(mediaID: String) -> Data? {

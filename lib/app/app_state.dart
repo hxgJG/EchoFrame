@@ -2,15 +2,25 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show compute, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show MissingPluginException, PlatformException;
-
 import 'package:music_downloader/music_downloader.dart'
-    show DownloadAdvisor, OnlineSongDownloader;
+    show
+        DownloadAdvisor,
+        KugouMv,
+        KugouMvCatalog,
+        NeteaseMv,
+        NeteaseMvCatalog,
+        OnlineSongDownloader,
+        QqMv,
+        QqMvCatalog;
+import 'package:path_provider/path_provider.dart';
 
 import '../core/ai/ai_client.dart';
 import '../core/ai/ai_download_advisor.dart';
@@ -21,6 +31,7 @@ import '../core/lyrics/lyric_calibration.dart';
 import '../core/lyrics/lyric_draft.dart';
 import '../core/lyrics/lyric_library.dart';
 import '../core/lyrics/lyrics_export.dart';
+import '../core/match/title_similarity.dart';
 import '../core/models/lumio_settings.dart';
 import '../core/models/media_item.dart';
 import '../core/models/playlist.dart';
@@ -36,6 +47,8 @@ import '../platform/device_transfer/platform_transfer_storage.dart';
 import '../platform/device_transfer/received_transfer_store.dart';
 import '../platform/device_transfer/shared_resource_reader.dart';
 import '../platform/device_transfer/transfer_identity.dart';
+import '../platform/lyrics/online_lyrics_swap.dart';
+import '../platform/lyrics/script_converter.dart';
 import '../platform/media_library/artwork_loader.dart';
 import '../platform/media_library/lyric_package_repository.dart';
 import '../platform/media_library/lyrics_export_result.dart';
@@ -216,6 +229,7 @@ class LumioAppState extends ChangeNotifier {
   DateTime? _lastResumePositionSaveAt;
   final Set<String> _onlineEnhancementRequests = <String>{};
   int _coverRevision = 0;
+  bool _mvDownloading = false;
   Future<void> _pendingArtwork = Future.value();
   String? _coverStatus;
   static const Duration _resumeEndThreshold = Duration(seconds: 5);

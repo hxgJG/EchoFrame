@@ -127,6 +127,8 @@ class MediaItem {
     this.sourceId,
     this.relativePath,
     this.gequbaoId,
+    this.mvVideoId,
+    this.mvForAudioId,
     this.availability = 'available',
     this.backupIdentity = const {},
   }) : storedAlbum = album;
@@ -186,6 +188,8 @@ class MediaItem {
       fileSizeLabel: _nullableString(json['fileSizeLabel']),
       formatLabel: _nullableString(json['formatLabel']),
       artworkPath: _nullableString(json['artworkPath']),
+      mvVideoId: _nullableString(json['mvVideoId']),
+      mvForAudioId: _nullableString(json['mvForAudioId']),
       sourceId: _nullableString(json['sourceId']),
       relativePath: _nullableString(json['relativePath']),
       gequbaoId: _nullableString(json['gequbaoId']),
@@ -225,6 +229,12 @@ class MediaItem {
   final String? sourceId;
   final String? relativePath;
   final String? gequbaoId;
+
+  /// 这首歌已下载的 MV 对应的视频媒体 id（歌曲指向视频）。
+  final String? mvVideoId;
+
+  /// 这个视频是哪首歌的 MV（视频指回歌曲）。
+  final String? mvForAudioId;
   final String availability;
   final Map<String, Object?> backupIdentity;
 
@@ -275,6 +285,8 @@ class MediaItem {
     String? sourceId,
     String? relativePath,
     String? gequbaoId,
+    String? mvVideoId,
+    String? mvForAudioId,
     String? availability,
     Map<String, Object?>? backupIdentity,
   }) {
@@ -315,6 +327,8 @@ class MediaItem {
       sourceId: sourceId ?? this.sourceId,
       relativePath: relativePath ?? this.relativePath,
       gequbaoId: gequbaoId ?? this.gequbaoId,
+      mvVideoId: mvVideoId ?? this.mvVideoId,
+      mvForAudioId: mvForAudioId ?? this.mvForAudioId,
       availability: availability ?? this.availability,
       backupIdentity: backupIdentity ?? this.backupIdentity,
     );
@@ -348,6 +362,8 @@ class MediaItem {
       'fileSizeLabel': fileSizeLabel,
       'formatLabel': formatLabel,
       'artworkPath': artworkPath,
+      if (mvVideoId != null) 'mvVideoId': mvVideoId,
+      if (mvForAudioId != null) 'mvForAudioId': mvForAudioId,
       'sourceId': sourceId,
       'relativePath': relativePath,
       if (gequbaoId != null) 'gequbaoId': gequbaoId,

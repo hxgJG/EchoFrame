@@ -1,4 +1,5 @@
 import 'dart:io' show Platform;
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -40,10 +41,19 @@ class _LumioAppState extends State<LumioApp> {
   static const _updateLifecycle = MethodChannel('lumio/app_update_lifecycle');
   final _navigatorKey = GlobalKey<NavigatorState>();
   LumioAppState get state => widget.state;
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(
+      onHide: () => state.saveLocalPlayback(),
+      onDetach: () => state.saveLocalPlayback(),
+      onExitRequested: () async {
+        await state.saveLocalPlayback();
+        return AppExitResponse.exit;
+      },
+    );
     state.desktopLyrics.onOpenCalibration = _openCalibration;
     state.onExternalMediaOpened = _openExternalMedia;
     if (Platform.isMacOS) {
@@ -99,6 +109,7 @@ class _LumioAppState extends State<LumioApp> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     if (Platform.isMacOS) _updateLifecycle.setMethodCallHandler(null);
     state.desktopLyrics.onOpenCalibration = null;
     state.onExternalMediaOpened = null;
@@ -207,14 +218,20 @@ class LumioShell extends StatelessWidget {
             state.addMediaSources,
         const SingleActivator(LogicalKeyboardKey.keyR, meta: true):
             state.scanMediaLibrary,
-        const SingleActivator(LogicalKeyboardKey.space): () {
-          if (!_editingText()) {
-            state.togglePlaying();
-          }
-        },
       },
       child: Focus(
         autofocus: true,
+        onKeyEvent: (_, event) {
+          // CallbackShortcuts 即使回调不执行播放也会吞掉输入法选词用的空格。
+          const space =
+              SingleActivator(LogicalKeyboardKey.space, includeRepeats: false);
+          if (!space.accepts(event, HardwareKeyboard.instance) ||
+              _editingText()) {
+            return KeyEventResult.ignored;
+          }
+          state.togglePlaying();
+          return KeyEventResult.handled;
+        },
         child: LayoutBuilder(
           builder: (context, constraints) {
             return constraints.maxWidth >= 1000

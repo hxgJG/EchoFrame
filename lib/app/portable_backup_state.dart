@@ -154,6 +154,14 @@ extension PortableBackupState on LumioAppState {
       }
       final snapshot = preview.state;
       if (preview.metadataOnly) {
+        // 旧版跨端备份可能携带进度，恢复时只采用接收端的播放位置。
+        _recordPosition();
+        for (final raw in [
+          ...snapshot['audioItems'] as List,
+          ...snapshot['videoItems'] as List
+        ]) {
+          (raw as Map).remove('lastPositionMs');
+        }
         final local = [..._audioItems, ..._videoItems];
         final hashes = {
           ..._receivedFingerprints,
@@ -184,6 +192,12 @@ extension PortableBackupState on LumioAppState {
           }).toList();
         }
         _remapSnapshot(snapshot, remap);
+        final positions = {
+          for (final item in local) item.id: item.lastPosition.inMilliseconds
+        };
+        snapshot['positionMs'] = positions[snapshot['currentItemId']] ?? 0;
+        snapshot['lastAudioPositionMs'] =
+            positions[snapshot['lastAudioItemId']] ?? 0;
         // Physical received files belong to this device, even after replacing metadata.
         final index = _transferIndexSnapshot();
         final restored = {

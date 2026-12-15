@@ -80,3 +80,9 @@ app.*.map.json
 *.csr
 *.jks
 *.keystore
+
+# 第三方下载器检出与临时资料（体积大、非本项目源码）
+/music_downloader/go-music-dl/
+/music_downloader/gequbao-quark-extension/
+/music_downloader/myfreemp3/
+/music_downloader/__pycache__/

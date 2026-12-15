@@ -87,7 +87,7 @@ class _SearchPageState extends State<SearchPage> {
                   controller: _controller,
                   onSubmitted: (value) => state.recordSearch(value),
                   decoration: InputDecoration(
-                    hintText: '搜索歌曲、歌手、专辑、视频或文件夹',
+                    hintText: '搜索本地媒体，或粘贴网易云歌曲链接下载',
                     prefixIcon: const Icon(Icons.search_rounded),
                     suffixIcon: _controller.text.isEmpty
                         ? null

@@ -167,6 +167,7 @@ class DesktopLyricsController extends ChangeNotifier {
         final snapshot = {
           ..._latest,
           'coverRevision': _coverRevision,
+          if (_highlight != null) 'songTitleColor': _highlight!,
           if (_highlight != null && _latest['activeLine'] == true)
             'lyricColor': _highlight!
         };

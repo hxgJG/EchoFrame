@@ -11,8 +11,10 @@ import '../../core/models/lumio_settings.dart';
 import '../../core/models/media_item.dart';
 import '../../core/playback/playback_page_gesture.dart';
 import '../../platform/media_library/artwork_loader.dart';
+import '../../platform/media_library/cover_color.dart';
 import '../../platform/media_library/lyrics_import.dart';
 import '../../platform/online_enhancement/online_enhancement_repository.dart';
+import '../../shared/widgets/cover_backdrop.dart';
 import '../../shared/widgets/lyric_spectrum_background.dart';
 import '../../shared/widgets/lyrics_export_action.dart';
 import '../../shared/widgets/media_tile.dart';
@@ -79,7 +81,13 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
       );
     }
     final page = Scaffold(
+      backgroundColor: Colors.transparent,
+      extendBodyBehindAppBar: true,
       appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
         leading: IconButton(
           tooltip: '收起',
           onPressed: () => Navigator.of(context).maybePop(),
@@ -110,9 +118,15 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
           ),
         ],
       ),
-      body: defaultTargetPlatform == TargetPlatform.macOS && !isVideo
-          ? _MacMusicDetails(state: state, item: item)
-          : GestureDetector(
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (!isVideo)
+            CoverBackdrop(item: item, spectrum: state.audioSpectrum),
+          if (defaultTargetPlatform == TargetPlatform.macOS && !isVideo)
+            _MacMusicDetails(state: state, item: item)
+          else
+            GestureDetector(
               behavior: HitTestBehavior.translucent,
               onPanUpdate: isVideo
                   ? null
@@ -154,7 +168,12 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                   return false;
                 },
                 child: ListView(
-                  padding: const EdgeInsets.fromLTRB(22, 8, 22, 28),
+                  padding: EdgeInsets.fromLTRB(
+                    22,
+                    MediaQuery.paddingOf(context).top + kToolbarHeight + 8,
+                    22,
+                    28,
+                  ),
                   children: <Widget>[
                     AnimatedSwitcher(
                       duration: const Duration(milliseconds: 220),
@@ -232,6 +251,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                 ),
               ),
             ),
+        ],
+      ),
     );
     return PopScope<void>(
       onPopInvokedWithResult: (didPop, _) {
@@ -259,7 +280,8 @@ class _MacMusicDetails extends StatelessWidget {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1080),
             child: SingleChildScrollView(
-              padding: const EdgeInsets.all(32),
+              padding:
+                  const EdgeInsets.fromLTRB(32, kToolbarHeight + 20, 32, 32),
               child: Row(
                 children: <Widget>[
                   Expanded(
@@ -286,6 +308,11 @@ class _MacMusicDetails extends StatelessWidget {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
+                        // 歌词模式覆盖了大封面，这里补一个小的，避免整页看不到封面。
+                        if (state.playbackView == PlaybackView.lyrics) ...[
+                          MediaArtwork(item: item, size: 64),
+                          const SizedBox(height: 14),
+                        ],
                         Text(
                           item.title,
                           maxLines: 2,
@@ -403,6 +430,8 @@ class _LyricsStageState extends State<_LyricsStage> {
   static const double _lineExtent = 52;
   final ScrollController _scrollController = ScrollController();
   late int _lastLyricIndex;
+  CoverPalette? _palette;
+  String _paletteKey = '';
 
   @override
   void initState() {
@@ -444,6 +473,22 @@ class _LyricsStageState extends State<_LyricsStage> {
     super.dispose();
   }
 
+  /// 当前行颜色跟随封面主色，卡片底色也由同一张封面生成。
+  Future<void> _syncPalette() async {
+    final key = artworkCacheKeyFor(
+      kind: widget.item.kind.name,
+      mediaId: widget.item.id,
+      artworkPath: widget.item.artworkPath,
+    );
+    if (key == _paletteKey) return;
+    _paletteKey = key;
+    final bytes = await artworkForDisplay(key, 120);
+    if (!mounted || key != _paletteKey) return;
+    final palette = bytes == null ? null : await coverPalette(bytes);
+    if (!mounted || key != _paletteKey) return;
+    setState(() => _palette = palette);
+  }
+
   void _scheduleCurrentLine() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
@@ -473,16 +518,21 @@ class _LyricsStageState extends State<_LyricsStage> {
     final textTheme = Theme.of(context).textTheme;
     final lines = widget.item.lyrics;
     final currentIndex = widget.state.currentLyricIndex;
+    _syncPalette();
+    final palette = _palette;
+    final activeColor = palette == null
+        ? audioColor
+        : readableLyricColor(palette.primary, scheme.surface);
     return Container(
       key: const ValueKey<String>('lyrics'),
       height: widget.height,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: scheme.surface,
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
       ),
       child: Stack(fit: StackFit.expand, children: [
+        CoverTintedSurface(item: widget.item),
         LyricSpectrumBackground(
           controller: widget.state.audioSpectrum,
           enabled:
@@ -532,7 +582,7 @@ class _LyricsStageState extends State<_LyricsStage> {
                                 : textTheme.titleMedium)
                             ?.copyWith(
                           color: isCurrent
-                              ? audioColor
+                              ? activeColor
                               : scheme.onSurface.withValues(
                                   alpha: distance <= 1 ? 0.58 : 0.32,
                                 ),
@@ -1431,6 +1481,39 @@ class _ToolRow extends StatelessWidget {
               color: mediaColor,
             ),
           ),
+        if (!isVideo && item.mvVideoId == null)
+          IconButton(
+            tooltip: '找 MV',
+            onPressed: () => _findMvFor(context, state, item),
+            icon: Icon(Icons.movie_outlined, color: mediaColor),
+          ),
+        if (isVideo && item.mvForAudioId != null)
+          IconButton(
+            tooltip: '回到歌曲',
+            onPressed: () {
+              final song = state.mediaForId(item.mvForAudioId!);
+              if (song != null) state.play(song);
+            },
+            icon: Icon(Icons.music_note_rounded, color: mediaColor),
+          ),
+        if (isVideo && item.mvForAudioId != null)
+          IconButton(
+            tooltip: '回到歌曲',
+            onPressed: () {
+              final song = state.mediaForId(item.mvForAudioId!);
+              if (song != null) state.play(song);
+            },
+            icon: Icon(Icons.music_note_rounded, color: mediaColor),
+          ),
+        if (!isVideo && item.mvVideoId != null)
+          IconButton(
+            tooltip: '播放 MV',
+            onPressed: () {
+              final video = state.mediaForId(item.mvVideoId!);
+              if (video != null) state.play(video);
+            },
+            icon: Icon(Icons.movie_creation_outlined, color: mediaColor),
+          ),
         IconButton(
           tooltip: item.isFavorite ? '取消收藏' : '收藏',
           onPressed: () => state.toggleFavorite(item.id),
@@ -1479,6 +1562,54 @@ void _showMoreActions(BuildContext context, LumioAppState state) {
                           LyricAuthoringPage(state: state, item: item)));
                 },
               ),
+            if (state.currentItem?.kind == MediaKind.audio) ...[
+              ListTile(
+                leading: const Icon(Icons.image_outlined),
+                title: const Text('换一张封面'),
+                subtitle: const Text('联网找一张同名专辑的另一张封面'),
+                onTap: () async {
+                  final item = state.currentItem!;
+                  Navigator.of(context).pop();
+                  final message = await state.changeArtwork(item.id);
+                  if (!pageContext.mounted) return;
+                  ScaffoldMessenger.of(pageContext)
+                      .showSnackBar(SnackBar(content: Text(message)));
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.translate_rounded),
+                title: Text(state.currentItem?.lyrics.isNotEmpty == true
+                    ? '歌词转繁体'
+                    : '歌词转繁体（暂无歌词）'),
+                subtitle: const Text('优先换一份繁体版本，找不到才本地转换'),
+                onTap: state.currentItem?.lyrics.isEmpty == true
+                    ? null
+                    : () async {
+                        final item = state.currentItem!;
+                        Navigator.of(context).pop();
+                        final message = await state.swapOnlineLyrics(item.id,
+                            traditional: true);
+                        if (!pageContext.mounted) return;
+                        ScaffoldMessenger.of(pageContext)
+                            .showSnackBar(SnackBar(content: Text(message)));
+                      },
+              ),
+              if (state.currentItem?.lyrics.isNotEmpty == true)
+                ListTile(
+                  leading: const Icon(Icons.translate_outlined),
+                  title: const Text('歌词转简体'),
+                  subtitle: const Text('优先换一份简体版本，找不到才本地转换'),
+                  onTap: () async {
+                    final item = state.currentItem!;
+                    Navigator.of(context).pop();
+                    final message = await state.swapOnlineLyrics(item.id,
+                        traditional: false);
+                    if (!pageContext.mounted) return;
+                    ScaffoldMessenger.of(pageContext)
+                        .showSnackBar(SnackBar(content: Text(message)));
+                  },
+                ),
+            ],
             if (state.currentItem?.kind == MediaKind.video &&
                 state.platformCapabilities.supportsSubtitleEditing) ...[
               ListTile(
@@ -1721,4 +1852,28 @@ Future<void> _showMetadataDialog(
       album: album,
     );
   }
+}
+
+/// 播放页手动找 MV：确认后走三家取最高清晰度。
+Future<void> _findMvFor(
+    BuildContext context, LumioAppState state, MediaItem item) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text('找《${item.title}》的 MV'),
+      content: const Text('将从 QQ 音乐、网易云、酷狗挑最高清晰度（优先 720p 以上）下载到视频库，并和这首歌关联。'),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消')),
+        FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('开始下载')),
+      ],
+    ),
+  );
+  if (confirmed != true) return;
+  final message = await state.downloadMv(item);
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
 }

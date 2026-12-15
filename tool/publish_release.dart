@@ -4,14 +4,19 @@ import 'package:crypto/crypto.dart';
 import 'package:cryptography/cryptography.dart';
 import '../lib/core/updates/release_config.dart';
 import '../lib/core/updates/update_manifest.dart';
+import 'clean_worktrees.dart' show removeReleaseWorktrees;
 import 'prepare_release.dart' show run;
 
 // Deliberately separate draft upload from publication. Never create a repository or overwrite an asset implicitly.
 Future<void> main(List<String> args) async {
-  if (args.length != 2 || !['draft', 'verify', 'publish'].contains(args.first))
-    throw ArgumentError(
-        '用法：dart run tool/publish_release.dart draft|verify|publish build/releases/v版本-构建号');
-  final folder = Directory(args[1]);
+  final keepLocal = args.contains('--keep-local');
+  final positional = args.where((arg) => !arg.startsWith('--')).toList();
+  if (positional.length != 2 ||
+      !['draft', 'verify', 'publish'].contains(positional.first)) {
+    throw ArgumentError('用法：dart run tool/publish_release.dart '
+        'draft|verify|publish build/releases/v版本-构建号 [--keep-local]');
+  }
+  final folder = Directory(positional[1]);
   final raw = File('${folder.path}/update-manifest.json').readAsBytesSync();
   final sig = File('${folder.path}/update-manifest.sig').readAsStringSync();
   final manifest = await UpdateManifest.verify(raw, sig, updatePublicKey);
@@ -52,7 +57,7 @@ Future<void> main(List<String> args) async {
       repo['nameWithOwner'] != releaseRepository)
     throw StateError('发布仓库必须是指定公开仓库。');
   final tag = 'v${manifest.version}-${manifest.buildNumber}';
-  if (args.first == 'draft') {
+  if (positional.first == 'draft') {
     final releases = jsonDecode(await run('gh', [
       'release',
       'list',
@@ -123,7 +128,7 @@ Future<void> main(List<String> args) async {
       File('${readback.path}/update-manifest.sig').readAsStringSync(),
       updatePublicKey);
   stdout.writeln('所有附件回读通过，校验副本保留于 ${readback.path}。');
-  if (args.first == 'publish') {
+  if (positional.first == 'publish') {
     await run('gh', [
       'release',
       'edit',
@@ -135,5 +140,29 @@ Future<void> main(List<String> args) async {
     ]);
     stdout.writeln(
         '正式发布完成：https://github.com/$releaseRepository/releases/tag/$tag');
+    if (!keepLocal) await _cleanPublishedRelease(folder);
+  }
+}
+
+/// 发布成功后删除本地发布产物与临时 worktree，只保留一份检出。
+///
+/// 附件已经在发布仓库回读校验过，本地副本不再需要；需要留档时用 --keep-local。
+Future<void> _cleanPublishedRelease(Directory folder) async {
+  try {
+    if (folder.existsSync()) {
+      folder.deleteSync(recursive: true);
+      stdout.writeln('已删除本地发布目录 ${folder.path}（--keep-local 可保留）。');
+    }
+  } on FileSystemException catch (error) {
+    stderr.writeln('删除本地发布目录失败：$error');
+  }
+  try {
+    final removed = await removeReleaseWorktrees(
+      log: (message) => stdout.writeln(message),
+      onError: (message) => stderr.writeln(message),
+    );
+    if (removed > 0) stdout.writeln('已清理 $removed 份发布 worktree。');
+  } on StateError catch (error) {
+    stderr.writeln('清理发布 worktree 失败：$error');
   }
 }

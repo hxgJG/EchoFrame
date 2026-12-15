@@ -40,6 +40,8 @@ extension PlaybackState on LumioAppState {
       _notify();
       return;
     }
+    _recordPosition();
+    item = _findItem(item.id) ?? item;
     _rememberAudioPlayback();
     _playbackNeedsReload = false;
     _playbackEpoch++;
@@ -154,11 +156,11 @@ extension PlaybackState on LumioAppState {
         },
       );
     } else {
-      _updateCurrentVideoResumePosition(forceSave: true);
+      _saveResumePosition(forceSave: true);
       _stopPositionTimer();
       _playbackRepository.pause();
     }
-    _saveState();
+    if (_isPlaying) _saveState();
     _notify();
   }
 
@@ -191,7 +193,7 @@ extension PlaybackState on LumioAppState {
         _currentItem?.kind != MediaKind.video ||
         _isInPictureInPicture) return;
     _interruptionController.cancelPendingResume();
-    _updateCurrentVideoResumePosition(forceSave: true);
+    _saveResumePosition(forceSave: true);
     _stopPositionTimer();
     // Release the video without loading or auto-playing the remembered song.
     unawaited(_playbackRepository.stop().catchError((Object error) {
@@ -355,8 +357,7 @@ extension PlaybackState on LumioAppState {
     _position = item.duration * fraction.clamp(0, 1);
     _positionSampledAt = DateTime.now();
     if (!_playbackNeedsReload) _playbackRepository.seek(_position);
-    _updateCurrentVideoResumePosition(forceSave: true);
-    _saveState();
+    _saveResumePosition(forceSave: true);
     _notify();
   }
 
@@ -439,11 +440,10 @@ extension PlaybackState on LumioAppState {
       _sleepFadeTimer?.cancel();
       _isPlaying = false;
       _stopPositionTimer();
-      _updateCurrentVideoResumePosition(forceSave: true);
+      _saveResumePosition(forceSave: true);
       _playbackRepository.pause();
       _playbackRepository.setVolumeScale(1.0);
       _sleepTimerEndsAt = null;
-      _saveState();
       _notify();
     });
     if (duration > LumioAppState._sleepFadeDuration) {
@@ -669,16 +669,19 @@ extension PlaybackState on LumioAppState {
     _playbackStartRevision++;
     _playbackEpoch++;
     _lyricCalibration = null;
-    _updateCurrentVideoResumePosition(forceSave: true);
+    _recordPosition();
     _rememberAudioPlayback();
+    final resume = restarted ? Duration.zero : _initialPlaybackPosition(item);
     _currentItem = item.copyWith(
       playCount: item.playCount + 1,
-      lastPosition: Duration.zero,
+      lastPosition: resume,
     );
     _videoAspectRatio = null;
     _playbackError = null;
     _replaceItem(_currentItem!);
-    _position = Duration.zero;
+    _position = resume;
+    _positionSampledAt = DateTime.now();
+    if (resume > Duration.zero) unawaited(_playbackRepository.seek(resume));
     _isPlaying = true;
     if (_queueIds.isNotEmpty) _syncNativeQueue();
     _startPositionTimer();
@@ -700,7 +703,7 @@ extension PlaybackState on LumioAppState {
       _startPositionTimer();
     } else {
       _stopPositionTimer();
-      _updateCurrentVideoResumePosition(forceSave: true);
+      _recordPosition();
     }
     _saveState(
       partitions: const <AppStoragePartition>{
@@ -717,7 +720,7 @@ extension PlaybackState on LumioAppState {
     }
     _isPlaying = false;
     _stopPositionTimer();
-    _updateCurrentVideoResumePosition(forceSave: true);
+    _recordPosition();
     _saveState(
       partitions: const <AppStoragePartition>{
         AppStoragePartition.session,
@@ -742,6 +745,7 @@ extension PlaybackState on LumioAppState {
       _notify();
       return;
     }
+    _position = Duration.zero;
     _replaceItem(current.copyWith(lastPosition: Duration.zero));
     if (_repeatMode == RepeatMode.one) {
       _position = Duration.zero;
@@ -760,7 +764,7 @@ extension PlaybackState on LumioAppState {
       return;
     }
     if (_repeatMode == RepeatMode.off && isLast && !_shuffleEnabled) {
-      _position = current.duration;
+      _position = Duration.zero;
       _isPlaying = false;
       _stopPositionTimer();
       _saveState(
@@ -818,7 +822,7 @@ extension PlaybackState on LumioAppState {
             ? item.duration
             : position;
     _positionSampledAt = DateTime.now();
-    _updateCurrentVideoResumePosition();
+    if (_currentItem?.kind == MediaKind.video) _saveResumePosition();
     final loopStart = _abLoopStart;
     final loopEnd = _abLoopEnd;
     if (loopStart != null && loopEnd != null && _position >= loopEnd) {
@@ -846,7 +850,7 @@ extension PlaybackState on LumioAppState {
 
   void _stopPlayback() {
     _lyricCalibration = null;
-    _updateCurrentVideoResumePosition(forceSave: true);
+    _saveResumePosition(forceSave: true);
     _sleepFadeTimer?.cancel();
     _sleepFadeTimer = null;
     _playbackRepository.setVolumeScale(1.0);
@@ -856,19 +860,20 @@ extension PlaybackState on LumioAppState {
     _playbackRepository.stop();
   }
 
-  void _updateCurrentVideoResumePosition({bool forceSave = false}) {
+  bool _recordPosition() {
     final item = _currentItem;
-    if (item == null || item.kind != MediaKind.video) {
-      return;
-    }
-    final nextLastPosition =
-        _position >= item.duration - LumioAppState._resumeEndThreshold
-            ? Duration.zero
-            : _position;
-    if (item.lastPosition == nextLastPosition && !forceSave) {
-      return;
-    }
+    if (item == null || _transientMedia.containsKey(item.id)) return false;
+    final nextLastPosition = item.duration > Duration.zero &&
+            _position >= item.duration - LumioAppState._resumeEndThreshold
+        ? Duration.zero
+        : _position;
+    if (item.lastPosition == nextLastPosition) return false;
     _replaceItem(item.copyWith(lastPosition: nextLastPosition));
+    return true;
+  }
+
+  void _saveResumePosition({bool forceSave = false}) {
+    if (!_recordPosition() && !forceSave) return;
     if (!forceSave) {
       final now = DateTime.now();
       final lastSaveAt = _lastResumePositionSaveAt;
@@ -894,7 +899,7 @@ extension PlaybackState on LumioAppState {
   }
 
   Duration _initialPlaybackPosition(MediaItem item) {
-    if (item.kind != MediaKind.video || item.lastPosition <= Duration.zero) {
+    if (item.lastPosition <= Duration.zero) {
       return Duration.zero;
     }
     if (item.duration <= LumioAppState._resumeEndThreshold ||

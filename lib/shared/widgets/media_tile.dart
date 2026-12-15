@@ -147,12 +147,16 @@ class MediaTile extends StatelessWidget {
     required this.onTap,
     this.trailing,
     this.showMeta = true,
+    this.badge,
   });
 
   final MediaItem item;
   final VoidCallback onTap;
   final Widget? trailing;
   final bool showMeta;
+
+  /// 标题后的小角标，例如「MV」。
+  final String? badge;
 
   @override
   Widget build(BuildContext context) {
@@ -161,12 +165,44 @@ class MediaTile extends StatelessWidget {
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
       leading: MediaArtwork(item: item),
-      title: Text(
-        item.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: textTheme.titleMedium,
-      ),
+      title: badge == null
+          ? Text(
+              item.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.titleMedium,
+            )
+          : Row(
+              children: <Widget>[
+                Flexible(
+                  child: Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.titleMedium,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: scheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                    child: Text(
+                      badge!,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSecondaryContainer,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
       subtitle: Text(
         showMeta ? item.subtitle : formatDuration(item.duration),
         maxLines: 1,

@@ -77,12 +77,14 @@ class OnlineMusicResults extends StatefulWidget {
 class _OnlineMusicResultsState extends State<OnlineMusicResults> {
   final _catalog = GequbaoCatalog();
   late final _downloader = OnlineSongDownloader(advisor: widget.advisor);
+  final _netease = NeteaseCatalog();
   static const _access = QuarkAccessService();
   Timer? _debounce;
   var _searchToken = 0;
   var _searching = false;
   var _allowLowQuality = false;
   List<GequbaoSong> _songs = const [];
+  NeteaseSong? _neteaseSong;
   String? _searchError;
   String? _downloadStatus;
   String? _rewrittenKeyword;
@@ -106,6 +108,7 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
     final token = ++_searchToken;
     final keyword = widget.keyword.trim();
     _songs = const [];
+    _neteaseSong = null;
     _searchError = null;
     _searching = keyword.isNotEmpty;
     if (_searching) {
@@ -119,10 +122,34 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
     _debounce?.cancel();
     _catalog.close();
     _downloader.close();
+    _netease.close();
     super.dispose();
   }
 
   Future<void> _search(String keyword, int token) async {
+    final neteaseId = NeteaseCatalog.songIdFrom(keyword);
+    if (neteaseId != null) {
+      try {
+        final song = await _netease.resolve(neteaseId);
+        if (mounted && token == _searchToken) {
+          setState(() {
+            _neteaseSong = song;
+            _songs = const [];
+            _searching = false;
+            _searchError = null;
+            _rewrittenKeyword = null;
+          });
+        }
+      } catch (error) {
+        if (mounted && token == _searchToken) {
+          setState(() {
+            _searchError = _failureDetail(error, '网易云链接解析失败，请稍后重试。');
+            _searching = false;
+          });
+        }
+      }
+      return;
+    }
     try {
       var songs = await _catalog.search(keyword);
       String? rewritten;
@@ -206,6 +233,48 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
   }
 
   /// 先取歌曲宝，失败后换 MyFreeMP3；大模型只决定候选与是否继续。
+  Future<void> _downloadNetease(NeteaseSong song, _DownloadKind kind) async {
+    if (_downloadStatus != null) return;
+    final isLyrics = kind == _DownloadKind.lyrics;
+    final label = isLyrics ? '歌词下载' : '歌曲下载';
+    final saveLyrics = widget.saveLyrics;
+    final importSong = widget.importSong;
+    final allowLowQuality = _allowLowQuality;
+    setState(() => _downloadStatus =
+        '${isLyrics ? '正在下载歌词' : '正在从网易云下载'} · ${song.title}');
+    QuarkDownload? download;
+    try {
+      final synthetic = GequbaoSong(
+          id: 'n163-${song.id}', title: song.title, artist: song.artist);
+      final String message;
+      if (isLyrics) {
+        final lyrics = await _netease.lyricsFor(song);
+        if (!mounted) return;
+        message = await saveLyrics(synthetic, lyrics);
+      } else {
+        if (!mounted || importSong == null) return;
+        download =
+            await _netease.download(song, allowLowQuality: allowLowQuality);
+        if (!mounted) return;
+        message = await importSong(synthetic, download);
+      }
+      _showMessage(message);
+    } on PlatformException catch (error) {
+      _showMessage('$label失败：${error.message ?? '请重试。'}');
+    } on FormatException catch (error) {
+      _showMessage('$label失败：${error.message}');
+    } catch (error) {
+      _showMessage('$label失败：${_failureDetail(error, '请检查网络或稍后重试。')}');
+    } finally {
+      try {
+        await download?.file.delete();
+      } on FileSystemException {
+        // 临时文件可能已被系统清理。
+      }
+      if (mounted) setState(() => _downloadStatus = null);
+    }
+  }
+
   Future<QuarkDownload?> _downloadAudio(
       GequbaoSong song, bool allowLowQuality) async {
     try {
@@ -238,7 +307,7 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
                 Expanded(
                     child: Text('网络结果',
                         style: Theme.of(context).textTheme.titleLarge)),
-                if (_songs.isNotEmpty)
+                if (_neteaseSong == null && _songs.isNotEmpty)
                   Text('${_songs.length} 首',
                       style: Theme.of(context).textTheme.bodySmall),
               ],
@@ -250,7 +319,18 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
             child:
                 _OnlineStatus(message: '没有直接匹配的结果，已按「$_rewrittenKeyword」重新检索。'),
           ),
-        if (_canDownloadSong && _songs.isNotEmpty)
+        if (_neteaseSong case final song?)
+          SliverToBoxAdapter(
+            child: _NeteaseCard(
+              song: song,
+              busy: status != null,
+              onSong: _canDownloadSong
+                  ? () => _downloadNetease(song, _DownloadKind.song)
+                  : null,
+              onLyrics: () => _downloadNetease(song, _DownloadKind.lyrics),
+            ),
+          ),
+        if (_canDownloadSong && (_songs.isNotEmpty || _neteaseSong != null))
           SliverToBoxAdapter(
             child: CheckboxListTile(
               contentPadding: EdgeInsets.zero,
@@ -283,7 +363,9 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
               },
             ),
           )
-        else if (_songs.isEmpty && widget.keyword.isNotEmpty)
+        else if (_songs.isEmpty &&
+            _neteaseSong == null &&
+            widget.keyword.isNotEmpty)
           const SliverToBoxAdapter(
               child: _OnlineStatus(message: '没有找到匹配的歌曲。试试其他歌名或歌手。'))
         else if (widget.layout == MusicResultLayout.grid)
@@ -456,6 +538,80 @@ class _RecordPainter extends CustomPainter {
   @override
   bool shouldRepaint(_RecordPainter oldDelegate) =>
       sleeve != oldDelegate.sleeve || record != oldDelegate.record;
+}
+
+/// 粘贴网易云链接或歌曲 ID 时显示的直连结果，不经过夸克分享。
+class _NeteaseCard extends StatelessWidget {
+  const _NeteaseCard({
+    required this.song,
+    required this.busy,
+    required this.onSong,
+    required this.onLyrics,
+  });
+
+  final NeteaseSong song;
+  final bool busy;
+  final VoidCallback? onSong;
+  final VoidCallback onLyrics;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final duration = song.duration;
+    final label = duration <= Duration.zero
+        ? ''
+        : '${duration.inMinutes}:${(duration.inSeconds % 60).toString().padLeft(2, '0')}';
+    final detail = [
+      song.artist,
+      song.album,
+      if (label.isNotEmpty) label,
+    ].join(' · ');
+    return Material(
+      color: colors.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.55)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+        child: Row(
+          children: [
+            const SizedBox.square(dimension: 46, child: _TrackArtwork(tone: 0)),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(song.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium),
+                  Text(detail,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall),
+                  Text('网易云音乐直连 · 标准音质',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall
+                          ?.copyWith(color: colors.primary)),
+                ],
+              ),
+            ),
+            IconButton.filledTonal(
+                onPressed: busy ? null : onSong,
+                tooltip: '下载歌曲',
+                icon: const Icon(Icons.download_rounded)),
+            IconButton(
+                onPressed: busy ? null : onLyrics,
+                tooltip: '下载歌词',
+                icon: const Icon(Icons.lyrics_outlined)),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _OnlineStatus extends StatelessWidget {

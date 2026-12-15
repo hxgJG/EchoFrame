@@ -54,6 +54,63 @@ extension AlbumLookup on FileOnlineEnhancementRepository {
     }
   }
 
+  /// 找一张与当前封面不同的候选封面（换封面用），返回专辑名与本地缓存路径。
+  Future<({String album, String path})?> findAlternateCover(
+    MediaItem item, {
+    required String currentHash,
+    required bool Function() active,
+  }) async {
+    final artist = item.artist.trim();
+    final title = item.title.trim();
+    if (missingArtist(artist) || title.isEmpty || !active()) return null;
+    final response = await _get(Uri.https(
+        'c.y.qq.com',
+        '/soso/fcgi-bin/client_search_cp',
+        {'format': 'json', 'w': '$title $artist', 'n': '20'}));
+    if (response == null || response.statusCode != 200) return null;
+    final data = jsonDecode(utf8.decode(response.bodyBytes));
+    if (data case {'data': {'song': {'list': final List rows}}}) {
+      final wanted = _trackName(title);
+      final artistKey = _key(artist);
+      final candidates = <String, String>{}; // albummid -> album
+      for (final row in rows) {
+        if (row
+            case {
+              'songname': final String name,
+              'albumname': final String album,
+              'albummid': final String mid,
+              'singer': final List singers,
+            }) {
+          if (missingAlbum(album) ||
+              !RegExp(r'^[a-zA-Z0-9]{6,32}$').hasMatch(mid)) continue;
+          if (_trackName(name) != wanted) continue;
+          final names =
+              singers.whereType<Map>().map((s) => _key('${s['name']}'));
+          if (!names.contains(artistKey)) continue;
+          candidates.putIfAbsent(mid, () => album);
+        }
+      }
+      for (final entry in candidates.entries) {
+        if (!active()) return null;
+        final path = await _cover(
+          'alt-${entry.key}',
+          Uri.https('y.gtimg.cn',
+              '/music/photo_new/T002R500x500M000${entry.key}.jpg'),
+          active,
+        );
+        if (path == null) continue;
+        try {
+          final bytes = await File(path).readAsBytes();
+          if (sha256.convert(bytes).toString() == currentHash) continue;
+        } on FileSystemException {
+          continue;
+        }
+        return (album: entry.value, path: path);
+      }
+    }
+    return null;
+  }
+
   Future<_AlbumMatch?> _qqAlbum(MediaItem item, bool needsCover,
       bool Function() active, AlbumAdvisor? advise) async {
     final parts = item.title.split(RegExp(r'\s*[-–—]\s*'));

@@ -201,8 +201,23 @@ extension PersistenceState on LumioAppState {
     return true;
   }
 
+  Future<void> saveLocalPlayback() async {
+    if (_disposed ||
+        !_lyricLibraryReady ||
+        _portableBackupBusy ||
+        _currentItem == null) return;
+    _recordPosition();
+    const partitions = {
+      AppStoragePartition.session,
+      AppStoragePartition.library
+    };
+    await _appStorageRepository.save(_snapshotState(partitions: partitions),
+        partitions: partitions);
+  }
+
   Future<void> prepareForApplicationUpdate() async {
     if (_portableBackupBusy) throw StateError('备份或恢复尚未结束，请稍后更新。');
+    _recordPosition();
     final storage = _appStorageRepository;
     final snapshot = _snapshotState();
     if (storage is PlatformAppStorageRepository) {

@@ -32,6 +32,7 @@ Map<String, Object?> portableState(Map<String, Object?> snapshot) {
         ..['path'] = path
         ..['folder'] = ''
         ..['artworkPath'] = null
+        ..remove('lastPositionMs')
         ..['sourceId'] = portableMediaSource
         ..['relativePath'] = null
         ..['availability'] = 'missing'
@@ -105,8 +106,6 @@ Map<String, Object?> portableState(Map<String, Object?> snapshot) {
     'hiddenMediaIds',
     'currentItemId',
     'lastAudioItemId',
-    'lastAudioPositionMs',
-    'positionMs',
     'musicSort',
     'shuffleEnabled',
     'repeatMode',
@@ -252,7 +251,7 @@ MediaItem bindPortableMedia(MediaItem saved, MediaItem local) => local.copyWith(
       playCount: saved.playCount,
       shuffleWeight: saved.shuffleWeight,
       isFavorite: saved.isFavorite,
-      lastPosition: saved.lastPosition,
+      lastPosition: local.lastPosition,
       lyrics: saved.lyrics.isNotEmpty ? saved.lyrics : local.lyrics,
       hasCustomLyrics: saved.lyrics.isNotEmpty || saved.hasCustomLyrics,
       lyricTiming: saved.lyricTiming,

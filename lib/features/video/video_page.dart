@@ -151,6 +151,7 @@ class _VideoList extends StatelessWidget {
           ...state.videoItems.map(
             (item) => MediaTile(
               item: item,
+              badge: item.mvForAudioId == null ? null : 'MV',
               onTap: () {
                 state.play(item);
                 _openNowPlaying(context, state);

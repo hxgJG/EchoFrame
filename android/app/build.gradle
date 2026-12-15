@@ -27,6 +27,17 @@ def releaseProperties = new Properties()
 def releaseConfig = new File(System.getenv('LUMIO_RELEASE_CONFIG') ?: "${System.getProperty('user.home')}/.lumio-release/android-signing.properties")
 if (releaseConfig.exists()) releaseConfig.withInputStream { releaseProperties.load(it) }
 def wantsRelease = gradle.startParameter.taskNames.any { it.toLowerCase().contains('release') }
+// --no-pub 构建在插件注册文件缺失时仍可能生成会在 JNI 初始化时崩溃的 APK。
+tasks.register('verifyLumioPlugins') {
+    doLast {
+        def source = file('src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java')
+        def registrations = source.isFile() ? source.getText('UTF-8') : ''
+        if (!['com.github.dart_lang.jni.JniPlugin', 'com.github.dart_lang.jni_flutter.JniFlutterPlugin'].every { registrations.contains("new ${it}(") }) {
+            throw new GradleException('缺少 Android JNI 插件注册。请先成功执行 flutter pub get，再重新构建。')
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn 'verifyLumioPlugins' }
 if (wantsRelease && (!releaseConfig.exists() || ['storeFile', 'storePassword', 'keyPassword', 'keyAlias'].any { !releaseProperties.getProperty(it) })) {
     throw new GradleException('Release 构建必须配置仓库外的正式签名密钥，不允许使用 debug 签名。')
 }

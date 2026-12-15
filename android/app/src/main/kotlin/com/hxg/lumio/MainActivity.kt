@@ -103,6 +103,8 @@ class MainActivity : FlutterActivity() {
     private val legacyDeletePermissionRequestCode = 2411
     private val lyricsPickerRequestCode = 2411
     private val lyricsExportRequestCode = 2412
+    private val attachmentsRequestCode = 2413
+    private var pendingAttachments: MethodChannel.Result? = null
     private var pendingLyricsExport: PendingLyricsExport? = null
     private var pendingScanResult: MethodChannel.Result? = null
     private var pendingScanArguments: Any? = null
@@ -258,6 +260,7 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "scan" -> scanMediaLibrary(call.arguments, result)
                     "restoreLastScan" -> restoreLastScan(result)
+                    "searchDeviceFiles" -> searchDeviceFiles(call.arguments, result)
                     "loadArtwork" -> loadArtwork(call.arguments, result)
                     "performFileOperation" -> performMediaFileOperation(call.arguments, result)
                     "importLyrics" -> importLyrics(result)
@@ -278,6 +281,20 @@ class MainActivity : FlutterActivity() {
                     "restoreLatestBackup" -> restoreLatestBackup(result)
                     "latestBackup" -> latestBackup(result)
                     "transferStorage" -> transferStorage(result)
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "lumio/text_convert")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "convert" -> convertText(call.arguments, result)
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "lumio/attachments")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "pick" -> pickAttachments(call.arguments, result)
                     else -> result.notImplemented()
                 }
             }
@@ -927,6 +944,10 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == attachmentsRequestCode) {
+            completeAttachments(resultCode, data)
+            return
+        }
         if (portableBackup?.onActivityResult(requestCode, resultCode, data) == true) return
         if (deviceTransfer?.onActivityResult(requestCode, resultCode, data) == true) return
         if (requestCode == lyricsExportRequestCode) {
@@ -1133,6 +1154,151 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /** 简体/繁体互转，使用系统 ICU；Android 10 以下不支持时明确报错。 */
+    private fun convertText(arguments: Any?, result: MethodChannel.Result) {
+        val args = arguments as? Map<*, *>
+        val text = args?.get("text") as? String
+        if (text == null) {
+            result.error("invalidArguments", "缺少要转换的文本。", null)
+            return
+        }
+        val toTraditional = (args["to"] as? String ?: "traditional") == "traditional"
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+            result.error("unsupported", "当前系统版本不支持繁简转换。", null)
+            return
+        }
+        try {
+            val id = if (toTraditional) "Simplified-Traditional" else "Traditional-Simplified"
+            val converter = android.icu.text.Transliterator.getInstance(id)
+            result.success(converter.transliterate(text))
+        } catch (error: Exception) {
+            result.error("convertFailed", error.message ?: "繁简转换失败。", null)
+        }
+    }
+
+    private fun pickAttachments(arguments: Any?, result: MethodChannel.Result) {
+        if (pendingAttachments != null) {
+            result.success(
+                listOf(mapOf("name" to "", "kind" to "rejected", "message" to "请先完成当前的文件选择。")),
+            )
+            return
+        }
+        val imagesOnly = (arguments as? Map<*, *>)?.get("mode") == "image"
+        pendingAttachments = result
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = if (imagesOnly) "image/*" else "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            if (!imagesOnly) {
+                putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    arrayOf("image/*", "audio/*", "video/*", "text/*"),
+                )
+            }
+        }
+        try {
+            startActivityForResult(intent, attachmentsRequestCode)
+        } catch (error: Exception) {
+            pendingAttachments = null
+            result.success(
+                listOf(mapOf("name" to "", "kind" to "rejected", "message" to "无法打开系统文件选择器。")),
+            )
+        }
+    }
+
+    private fun completeAttachments(resultCode: Int, data: Intent?) {
+        val result = pendingAttachments ?: return
+        pendingAttachments = null
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            result.success(emptyList<Map<String, Any?>>())
+            return
+        }
+        val uris = mutableListOf<Uri>()
+        data.clipData?.let { clip ->
+            for (index in 0 until clip.itemCount) clip.getItemAt(index)?.uri?.let(uris::add)
+        }
+        data.data?.let(uris::add)
+        if (uris.isEmpty()) {
+            result.success(emptyList<Map<String, Any?>>())
+            return
+        }
+        mediaScanExecutor.execute {
+            val items = uris.map { describeAttachment(it) }
+            runOnUiThread { result.success(items) }
+        }
+    }
+
+    private fun describeAttachment(uri: Uri): Map<String, Any?> {
+        val name = queryDisplayName(uri)
+        val mime = contentResolver.getType(uri).orEmpty()
+        val extension = name.substringAfterLast('.', "").lowercase()
+        val isImage = mime.startsWith("image/")
+        val isLyrics = !isImage && (mime.startsWith("text/") || extension == "lrc" || extension == "txt")
+        val isMedia = !isImage && !isLyrics &&
+            (mime.startsWith("audio/") || mime.startsWith("video/"))
+        return try {
+            when {
+                isImage -> mapOf(
+                    "name" to name,
+                    "kind" to "image",
+                    "extension" to extension,
+                    "bytes" to readAttachmentBytes(uri, 20L * 1024 * 1024, "图片"),
+                )
+                isLyrics -> mapOf(
+                    "name" to name,
+                    "kind" to "lyrics",
+                    "extension" to extension,
+                    "bytes" to readAttachmentBytes(uri, 8L * 1024 * 1024, "歌词"),
+                )
+                isMedia -> {
+                    val target = File(cacheDir, "lumio-attachments-${System.nanoTime()}.${extension.ifEmpty { "bin" }}")
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        target.outputStream().use { output -> input.copyTo(output) }
+                    } ?: throw IllegalStateException("无法读取媒体文件。")
+                    val retriever = MediaMetadataRetriever()
+                    val durationMs = try {
+                        retriever.setDataSource(target.absolutePath)
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull() ?: 0L
+                    } catch (_: Exception) {
+                        0L
+                    } finally {
+                        retriever.release()
+                    }
+                    mapOf(
+                        "name" to name,
+                        "kind" to "media",
+                        "extension" to extension,
+                        "path" to target.absolutePath,
+                        "durationMs" to durationMs,
+                    )
+                }
+                else -> mapOf("name" to name, "kind" to "rejected", "message" to "不支持这种文件类型。")
+            }
+        } catch (error: Exception) {
+            mapOf("name" to name, "kind" to "rejected", "message" to (error.message ?: "读取失败。"))
+        }
+    }
+
+    private fun readAttachmentBytes(uri: Uri, limit: Long, label: String): ByteArray {
+        val input = contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("无法打开${label}文件。")
+        return input.use { stream ->
+            ByteArrayOutputStream().use { output ->
+                val buffer = ByteArray(8192)
+                var total = 0L
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > limit) throw IllegalArgumentException("${label}不能超过 ${limit / (1024 * 1024)} MB。")
+                    output.write(buffer, 0, read)
+                }
+                output.toByteArray()
+            }
+        }
+    }
+
     private fun queryDisplayName(uri: Uri): String {
         contentResolver.query(
             uri,
@@ -1244,6 +1410,60 @@ class MainActivity : FlutterActivity() {
             runOnUiThread {
                 result.success(response)
             }
+        }
+    }
+
+    /** 在当前设备的 MediaStore 里按文件名找音频/视频，供智能体回答「设备上有没有」。 */
+    private fun searchDeviceFiles(arguments: Any?, result: MethodChannel.Result) {
+        val args = arguments as? Map<*, *>
+        val keyword = (args?.get("keyword") as? String)?.trim().orEmpty()
+        val limit = ((args?.get("limit") as? Int) ?: 20).coerceIn(1, 50)
+        if (keyword.isEmpty()) {
+            result.success(emptyList<Map<String, Any?>>())
+            return
+        }
+        mediaScanExecutor.execute {
+            val hits = mutableListOf<Map<String, Any?>>()
+            val like = "%$keyword%"
+            val collections = listOf(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to "audio",
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI to "video",
+            )
+            val projection = arrayOf(
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.DATA,
+                MediaStore.MediaColumns.SIZE,
+            )
+            for ((collection, kind) in collections) {
+                if (hits.size >= limit) break
+                try {
+                    contentResolver.query(
+                        collection,
+                        projection,
+                        "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+                        arrayOf(like),
+                        null,
+                    )?.use { cursor ->
+                        while (cursor.moveToNext() && hits.size < limit) {
+                            val name = cursor.getString(0) ?: continue
+                            val path = cursor.getString(1) ?: continue
+                            val size = cursor.getLong(2)
+                            hits.add(
+                                mapOf(
+                                    "name" to name,
+                                    "path" to path,
+                                    "folder" to path.substringBeforeLast('/', ""),
+                                    "kind" to kind,
+                                    "sizeBytes" to size,
+                                ),
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                    // 个别设备不返回 DATA 列，忽略这一类型即可。
+                }
+            }
+            runOnUiThread { result.success(hits) }
         }
     }
 

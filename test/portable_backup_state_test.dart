@@ -193,7 +193,8 @@ void main() {
     expect(app.playlists.single.mediaIds, [item.id]);
     expect(app.queueItems.single.id, item.id);
     expect(app.currentItem?.id, item.id);
-    expect(app.position.inMilliseconds, 12000);
+    expect(app.position, Duration.zero);
+    expect(item.lastPosition, Duration.zero);
     expect(app.isPlaying, false);
   });
 }

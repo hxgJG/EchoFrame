@@ -39,6 +39,8 @@
 		A10000132026080300000003 /* LumioAppStoragePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000032026080300000003 /* LumioAppStoragePlugin.swift */; };
 		A80000132026100900000003 /* LumioAppUpdatePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A80000032026100900000003 /* LumioAppUpdatePlugin.swift */; };
 		C30000132026091900000001 /* LumioMetadataRepair.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000032026091900000001 /* LumioMetadataRepair.swift */; };
+		E70000112026121500000001 /* LumioAttachmentPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70000012026121500000001 /* LumioAttachmentPlugin.swift */; };
+		E70000112026121500000002 /* LumioTextConvertPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70000012026121500000002 /* LumioTextConvertPlugin.swift */; };
 		A10000142026080300000004 /* LumioMediaLibraryPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000042026080300000004 /* LumioMediaLibraryPlugin.swift */; };
 		A10000152026080300000005 /* LumioVideoTexture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000052026080300000005 /* LumioVideoTexture.swift */; };
 		A10000162026080300000006 /* LumioPlaybackPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000062026080300000006 /* LumioPlaybackPlugin.swift */; };
@@ -114,6 +116,8 @@
 		A10000032026080300000003 /* LumioAppStoragePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumioAppStoragePlugin.swift; sourceTree = "<group>"; };
 		A80000032026100900000003 /* LumioAppUpdatePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumioAppUpdatePlugin.swift; sourceTree = "<group>"; };
 		C30000032026091900000001 /* LumioMetadataRepair.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumioMetadataRepair.swift; sourceTree = "<group>"; };
+		E70000012026121500000001 /* LumioAttachmentPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumioAttachmentPlugin.swift; sourceTree = "<group>"; };
+		E70000012026121500000002 /* LumioTextConvertPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumioTextConvertPlugin.swift; sourceTree = "<group>"; };
 		A10000042026080300000004 /* LumioMediaLibraryPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumioMediaLibraryPlugin.swift; sourceTree = "<group>"; };
 		A10000052026080300000005 /* LumioVideoTexture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumioVideoTexture.swift; sourceTree = "<group>"; };
 		A10000062026080300000006 /* LumioPlaybackPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumioPlaybackPlugin.swift; sourceTree = "<group>"; };
@@ -230,6 +234,8 @@
 				A10000032026080300000003 /* LumioAppStoragePlugin.swift */,
 				A80000032026100900000003 /* LumioAppUpdatePlugin.swift */,
 				C30000032026091900000001 /* LumioMetadataRepair.swift */,
+				E70000012026121500000001 /* LumioAttachmentPlugin.swift */,
+				E70000012026121500000002 /* LumioTextConvertPlugin.swift */,
 				A10000042026080300000004 /* LumioMediaLibraryPlugin.swift */,
 				A10000052026080300000005 /* LumioVideoTexture.swift */,
 				A10000062026080300000006 /* LumioPlaybackPlugin.swift */,
@@ -501,6 +507,8 @@
 				A10000132026080300000003 /* LumioAppStoragePlugin.swift in Sources */,
 				A80000132026100900000003 /* LumioAppUpdatePlugin.swift in Sources */,
 				C30000132026091900000001 /* LumioMetadataRepair.swift in Sources */,
+				E70000112026121500000001 /* LumioAttachmentPlugin.swift in Sources */,
+				E70000112026121500000002 /* LumioTextConvertPlugin.swift in Sources */,
 				A10000142026080300000004 /* LumioMediaLibraryPlugin.swift in Sources */,
 				A10000152026080300000005 /* LumioVideoTexture.swift in Sources */,
 				A10000162026080300000006 /* LumioPlaybackPlugin.swift in Sources */,

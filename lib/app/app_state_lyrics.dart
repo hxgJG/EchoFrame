@@ -22,6 +22,33 @@ extension LyricsState on LumioAppState {
             LyricTiming.signatureFor(item.lyrics) == draft.signature);
   }
 
+  /// 歌词全是 0 时间点时按歌曲时长铺开，供校正从可用初稿开始。
+  Future<bool> ensureLyricsTimeline(String mediaId) async {
+    final item = _findItem(mediaId);
+    if (item == null || item.lyrics.isEmpty) return false;
+    if (item.lyrics.any((line) => line.time > Duration.zero)) return false;
+    final total = item.duration.inMilliseconds;
+    final step = total > 0 ? total / item.lyrics.length : 4000.0;
+    final timed = <LyricLine>[];
+    for (var index = 0; index < item.lyrics.length; index++) {
+      timed.add(LyricLine(
+        time: Duration(milliseconds: (index * step).round()),
+        text: item.lyrics[index].text,
+      ));
+    }
+    final latest = _findItem(mediaId);
+    if (latest == null) return false;
+    if (_lyricCalibration?.mediaId == mediaId) _lyricCalibration = null;
+    _replaceItem(latest.copyWith(
+      lyrics: timed,
+      lyricTiming: const LyricTiming(),
+      hasCustomLyrics: true,
+    ));
+    await _saveAuthoringLibrary();
+    _notify();
+    return true;
+  }
+
   LyricCalibration? beginLyricCalibration() {
     final item = _currentItem;
     if (_lyricCalibration != null ||
@@ -271,6 +298,7 @@ extension LyricsState on LumioAppState {
       'activeLine': index >= 0 && lines.isNotEmpty,
       'audio': item == null || item.kind == MediaKind.audio,
       'title': title,
+      'songTitleStart': title.length - (item?.title.length ?? 0),
       'playing': _isPlaying,
       'progress': (progress * 1000).floor() / 1000,
       'spectrumEnabled': _settings.desktopSpectrumEnabled,
@@ -405,6 +433,98 @@ extension LyricsState on LumioAppState {
       message: '已为《${latest.title}》替换 ${lyrics.length} 行歌词，已重置本曲校准。',
       lyricsText: lyricsText,
     );
+  }
+
+  /// 繁简互转当前歌曲歌词，保留时间轴；已是目标字形时不做无意义写入。
+  Future<String> convertLyricsScript(String mediaId,
+      {required bool toTraditional}) async {
+    final label = toTraditional ? '繁体' : '简体';
+    final item = _findItem(mediaId);
+    if (item == null || item.kind != MediaKind.audio) {
+      return '只能转换音乐歌词。';
+    }
+    if (item.lyrics.isEmpty) {
+      return '《${item.title}》还没有歌词，先下载或导入歌词再转换。';
+    }
+    if (!ScriptConverter.supported) {
+      return '当前平台不支持繁简转换。';
+    }
+    final converted = <LyricLine>[];
+    var changed = false;
+    for (final line in item.lyrics) {
+      final text = await ScriptConverter.convert(line.text,
+              toTraditional: toTraditional) ??
+          line.text;
+      if (text != line.text) changed = true;
+      converted.add(LyricLine(time: line.time, text: text));
+    }
+    if (!changed) {
+      return '《${item.title}》的歌词看起来已经是$label了。';
+    }
+    final latest = _findItem(mediaId);
+    if (latest == null) return '歌曲已移除，未改写歌词。';
+    if (_lyricCalibration?.mediaId == mediaId) _lyricCalibration = null;
+    _replaceItem(latest.copyWith(
+      lyrics: converted,
+      lyricTiming: const LyricTiming(),
+      hasCustomLyrics: true,
+    ));
+    await _saveAuthoringLibrary();
+    _notify();
+    return '已把《${latest.title}》的 ${converted.length} 行歌词换成$label，时间轴保持不变。';
+  }
+
+  /// 联网换一份繁体/简体歌词；在线没有对应版本时退回本地转换并说明。
+  Future<String> swapOnlineLyrics(String mediaId,
+      {required bool traditional}) async {
+    final label = traditional ? '繁体' : '简体';
+    final item = _findItem(mediaId);
+    if (item == null || item.kind != MediaKind.audio) return '只能替换音乐歌词。';
+    final swap = OnlineLyricsSwap();
+    try {
+      final hit = await swap.find(item, traditional: traditional);
+      if (hit == null) {
+        final fallback =
+            await convertLyricsScript(mediaId, toTraditional: traditional);
+        return '在线曲库没有$label版本，已改为本地转换：$fallback';
+      }
+      final lrc = _lyricsWithTimeline(hit.lyricsText, item.duration);
+      if (lrc == null) return '找到的$label歌词为空，未替换。';
+      final result =
+          await importOnlineLyrics(mediaId: mediaId, lyricsText: lrc);
+      if (result.status != LyricsImportStatus.completed) return result.message;
+      return '${result.message} 来源：${hit.source}。';
+    } finally {
+      swap.close();
+    }
+  }
+
+  /// 在线歌词有些没有时间轴，按歌曲时长均匀铺开，保证能跟着播放滚动。
+  String? _lyricsWithTimeline(String raw, Duration duration) {
+    if (RegExp(r'\[\d{1,2}:\d{2}').hasMatch(raw)) return raw;
+    final lines = raw
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList(growable: false);
+    if (lines.isEmpty) return null;
+    final step = duration.inMilliseconds > 0
+        ? duration.inMilliseconds / lines.length
+        : 4000.0;
+    String stamp(int index) {
+      final ms = (index * step).round();
+      final minutes = ms ~/ 60000;
+      final seconds = (ms % 60000) ~/ 1000;
+      final centis = (ms % 1000) ~/ 10;
+      return '[${minutes.toString().padLeft(2, '0')}:'
+          '${seconds.toString().padLeft(2, '0')}.'
+          '${centis.toString().padLeft(2, '0')}]';
+    }
+
+    return [
+      for (var index = 0; index < lines.length; index++)
+        '${stamp(index)}${lines[index]}',
+    ].join('\n');
   }
 
   void removeLyrics(String mediaId) {

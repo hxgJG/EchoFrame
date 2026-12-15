@@ -26,7 +26,12 @@ enum LumioMacOSPlugins {
     )
     let desktopLyrics = LumioDesktopLyricsPlugin(registrar: registrar, spectrum: playback.spectrum)
     let workbench = LumioSubtitleWorkbenchPlugin(registrar: registrar, window: window, bookmarks: bookmarkStore)
+    let attachments = LumioAttachmentPlugin(registrar: registrar, window: window)
+    let textConvert = LumioTextConvertPlugin(registrar: registrar)
     subtitleWorkbench = workbench
-    retainedPlugins = [storage, appUpdate, transfer, mediaLibrary, playback, desktopLyrics, workbench]
+    retainedPlugins = [
+      storage, appUpdate, transfer, mediaLibrary, playback, desktopLyrics, workbench,
+      attachments, textConvert,
+    ]
   }
 }

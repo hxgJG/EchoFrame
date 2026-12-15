@@ -20,6 +20,13 @@ class AgentOpenCharts extends AgentSideAction {
   final ChartKindFilter? kind;
 }
 
+class AgentCalibrateLyrics extends AgentSideAction {
+  const AgentCalibrateLyrics({required this.mediaId, required this.title});
+
+  final String mediaId;
+  final String title;
+}
+
 class AgentDownloadOnline extends AgentSideAction {
   const AgentDownloadOnline({required this.title, this.artist = ''});
 

@@ -122,6 +122,9 @@ extension DeviceTransferState on LumioAppState {
     required String artist,
     required String extension,
     required Duration duration,
+    String folder = '在线下载',
+    MediaKind kind = MediaKind.audio,
+    String? mvForAudioId,
   }) async {
     if (lyricLibraryBusy) throw StateError('请等待扫描或歌词保存结束，再重试入库。');
     if (!RegExp(r'^[a-z0-9]{1,8}$').hasMatch(extension) ||
@@ -129,8 +132,10 @@ extension DeviceTransferState on LumioAppState {
       throw const FormatException('下载的音频格式无效。');
     }
     final size = await source.length();
-    if (size == 0 || size > 256 * 1024 * 1024) {
-      throw const FormatException('下载的音频大小无效。');
+    final limit =
+        kind == MediaKind.video ? 512 * 1024 * 1024 : 256 * 1024 * 1024;
+    if (size == 0 || size > limit) {
+      throw FormatException(kind == MediaKind.video ? '视频大小无效。' : '下载的音频大小无效。');
     }
     final digest = (await sha256.bind(source.openRead()).single).toString();
     final store = await const PlatformTransferStorage().open();
@@ -158,13 +163,15 @@ extension DeviceTransferState on LumioAppState {
     }
     final downloaded = MediaItem(
       id: 'transfer-$localId',
-      kind: MediaKind.audio,
-      title: title.trim().isEmpty ? '在线歌曲' : title.trim(),
+      kind: kind,
+      title: title.trim().isEmpty
+          ? (kind == MediaKind.video ? '在线视频' : '在线歌曲')
+          : title.trim(),
       artist: artist.trim().isEmpty ? '未知艺术家' : artist.trim(),
       album: '未知专辑',
       duration: duration,
       path: target.path,
-      folder: '在线下载',
+      folder: folder,
       addedAt: DateTime.now(),
       accentColor: const Color(0xff276d60),
       fileSizeBytes: size,
@@ -172,9 +179,13 @@ extension DeviceTransferState on LumioAppState {
       sourceId: 'lumio-received',
       relativePath: relativePath,
       gequbaoId: gequbaoId,
+      mvForAudioId: mvForAudioId,
     );
-    final lyricIndex = _lyricLibrary.indexWhere((entry) =>
-        entry.active && entry.source == _onlineLyricSource(gequbaoId));
+    // 视频（MV）不参与歌词绑定，歌词只对音乐生效。
+    final lyricIndex = kind == MediaKind.audio
+        ? _lyricLibrary.indexWhere((entry) =>
+            entry.active && entry.source == _onlineLyricSource(gequbaoId))
+        : -1;
     final lyric = lyricIndex < 0 ? null : _lyricLibrary[lyricIndex];
     final item = lyric?.apply(downloaded) ?? downloaded;
     final boundLyric = lyric?.copyWith(handled: {
@@ -186,7 +197,11 @@ extension DeviceTransferState on LumioAppState {
     }
     _receivedMedia[item.id] = item;
     _receivedDigests[item.id] = digest;
-    _audioItems = [..._audioItems, item];
+    if (kind == MediaKind.video) {
+      _videoItems = [..._videoItems, item];
+    } else {
+      _audioItems = [..._audioItems, item];
+    }
     _lyricFingerprints[item.path] = 'sha256:$digest';
     try {
       await _saveAuthoringLibrary();

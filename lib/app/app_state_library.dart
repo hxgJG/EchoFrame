@@ -1,5 +1,75 @@
 part of 'app_state.dart';
 
+/// 把用户选择的图片保存为指定媒体的封面，只改忆光自己的副本，不动原文件。
+extension CustomArtworkState on LumioAppState {
+  /// 联网换一张与当前不同的专辑封面；没有候选时如实说明。
+  Future<String> changeArtwork(String mediaId) async {
+    final item = _findItem(mediaId);
+    if (item == null) return '歌曲已移除，未更换封面。';
+    final repository = _onlineEnhancementRepository;
+    if (repository is! FileOnlineEnhancementRepository) {
+      return '当前版本不支持联网换封面。';
+    }
+    final key = artworkCacheKeyFor(
+      kind: item.kind.name,
+      mediaId: item.id,
+      artworkPath: item.artworkPath,
+    );
+    final current = await artworkCache.load(key);
+    final currentHash = current == null || current.isEmpty
+        ? ''
+        : sha256.convert(current).toString();
+    final hit = await repository.findAlternateCover(
+      item,
+      currentHash: currentHash,
+      active: () => !_disposed,
+    );
+    if (hit == null) {
+      return '没有找到《${item.title}》的其它封面；联网补全打开后可以再试，也可以上传图片设为封面。';
+    }
+    try {
+      final bytes = await File(hit.path).readAsBytes();
+      final message = await applyCustomArtwork(mediaId, bytes);
+      return '$message（来源：${hit.album}）';
+    } on FileSystemException {
+      return '封面文件读取失败，请重试。';
+    }
+  }
+
+  Future<String> applyCustomArtwork(String mediaId, Uint8List bytes) async {
+    final item = _findItem(mediaId);
+    if (item == null) return '歌曲已移除，未更换封面。';
+    if (bytes.isEmpty || bytes.length > 20 * 1024 * 1024) {
+      return '封面图片为空或超过 20 MiB。';
+    }
+    try {
+      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 64);
+      (await codec.getNextFrame()).image.dispose();
+      codec.dispose();
+    } on Exception {
+      return '无法识别这张图片，请换一张。';
+    }
+    try {
+      final root = await getApplicationSupportDirectory();
+      final directory = Directory('${root.path}/custom-artworks');
+      await directory.create(recursive: true);
+      final digest = sha256.convert(bytes).toString().substring(0, 16);
+      final file = File('${directory.path}/$mediaId-$digest.img');
+      if (!await file.exists()) await file.writeAsBytes(bytes, flush: true);
+      final latest = _findItem(mediaId);
+      if (latest == null) return '歌曲已移除，未更换封面。';
+      _replaceItem(latest.copyWith(artworkPath: file.path));
+      _saveState(partitions: const <AppStoragePartition>{
+        AppStoragePartition.library,
+      });
+      _notify();
+      return '已把这张图片设为《${latest.title}》的封面。';
+    } on FileSystemException {
+      return '封面保存失败，请检查磁盘空间。';
+    }
+  }
+}
+
 /// 媒体库扫描与来源管理、媒体文件操作、元数据与扫描结果合并。
 extension MediaLibraryState on LumioAppState {
   Future<String?> share(MediaItem item) =>

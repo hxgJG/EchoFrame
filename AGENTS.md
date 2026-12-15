@@ -9,3 +9,4 @@
 - 提交前执行 `dart run tool/check.dart`（格式、静态分析、单元测试）；它与 `.github/workflows/ci.yml` 的检查项一致，未格式化的代码会被 CI 拒绝。
 - 不要回退他人的无关改动；不要为了通过检查而放宽 `analysis_options.yaml`。
 - 功能状态、平台能力或遗留问题发生变化时，同步更新 `docs/FEATURE_STATUS.md`；发布相关改动补充 `tool/release_notes/`。
+- 修改影响忆光 macOS 应用的代码后，在本机完成相关检查、构建和签名，自动覆盖安装并验证新版启动。

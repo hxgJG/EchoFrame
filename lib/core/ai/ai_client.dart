@@ -6,6 +6,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:music_downloader/music_downloader.dart';
@@ -105,6 +106,83 @@ class AiClient {
   ) {
     if (!config.usable) return Future<Map<String, Object?>?>.value();
     return _ask('agent', payload, systemPrompt: systemPrompt);
+  }
+
+  /// 把图片交给支持视觉的模型回答；模型不支持图片时返回 null。
+  Future<String?> describeImage(String question, Uint8List bytes,
+      {String mime = 'image/png'}) async {
+    final endpoints = config.normalizedBaseUrls;
+    if (!config.usable || endpoints.isEmpty || bytes.isEmpty) return null;
+    final body = jsonEncode(<String, Object?>{
+      'model': config.model.trim(),
+      'temperature': 0,
+      'max_tokens': 700,
+      'messages': <Map<String, Object?>>[
+        {
+          'role': 'system',
+          'content': '你是「忆光」音乐播放器里的助手。用户上传图片并向你提问，'
+              '请用简体中文简洁回答；看不清或与音乐无关时直接说明。',
+        },
+        {
+          'role': 'user',
+          'content': <Map<String, Object?>>[
+            {'type': 'text', 'text': question},
+            {
+              'type': 'image_url',
+              'image_url': {'url': 'data:$mime;base64,${base64Encode(bytes)}'},
+            },
+          ],
+        },
+      ],
+    });
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      if (config.apiKey.trim().isNotEmpty)
+        'Authorization': 'Bearer ${config.apiKey.trim()}',
+    };
+    for (final base in endpoints) {
+      final http.Response response;
+      try {
+        response = await _client
+            .post(Uri.parse('$base/chat/completions'),
+                headers: headers, body: body)
+            .timeout(const Duration(seconds: 60));
+      } on TimeoutException {
+        continue;
+      } on http.ClientException {
+        continue;
+      }
+      if (response.statusCode >= 500) continue;
+      if (response.statusCode < 200 || response.statusCode >= 300) return null;
+      final text =
+          _plainContent(utf8.decode(response.bodyBytes, allowMalformed: true));
+      return text == null || text.trim().isEmpty ? null : text.trim();
+    }
+    return null;
+  }
+
+  String? _plainContent(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is! Map) return null;
+      final choices = decoded['choices'];
+      if (choices is! List || choices.isEmpty) return null;
+      final message =
+          choices.first is Map ? (choices.first as Map)['message'] : null;
+      final content = message is Map ? message['content'] : null;
+      if (content is String) return content;
+      if (content is List) {
+        final parts = <String>[];
+        for (final part in content) {
+          if (part is Map && part['text'] is String)
+            parts.add('${part['text']}');
+        }
+        return parts.join('\n');
+      }
+      return null;
+    } on FormatException {
+      return null;
+    }
   }
 
   /// 设置页的连接自检：先读模型列表，再发一次最小对话。

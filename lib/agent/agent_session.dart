@@ -1,10 +1,14 @@
 import 'package:flutter/foundation.dart';
+import 'package:music_downloader/music_downloader.dart'
+    show KugouMvCatalog, NeteaseMvCatalog, QqMvCatalog;
 
 import '../app/app_state.dart';
 import '../core/ai/ai_client.dart';
 import '../core/backup/portable_backup_format.dart';
+import '../core/match/title_similarity.dart';
 import '../core/models/media_item.dart';
 import '../core/models/playlist.dart';
+import '../platform/device_search/device_file_search.dart';
 import 'agent_ai.dart';
 import 'agent_query.dart';
 
@@ -112,6 +116,339 @@ class AgentSession {
   MediaItem? get _activeVideo {
     final item = _state.currentItem;
     return _state.isPlaying && item?.kind == MediaKind.video ? item : null;
+  }
+
+  /// 「换一份繁体/简体歌词」：先从在线曲库找对应版本，找不到再本地转换。
+  Future<AgentReply?> convertLyricsScript(String input) async {
+    final text = input.trim();
+    final toTraditional = text.contains('繁体') || text.contains('繁體');
+    final toSimplified = text.contains('简体') || text.contains('簡體');
+    final mentionsLyrics = text.contains('歌词') || text.contains('歌詞');
+    if ((!toTraditional && !toSimplified) || !mentionsLyrics) return null;
+    final item = _songMentioned(text);
+    if (item == null) {
+      return const AgentReply('没找到要转换的歌曲。可以先播放那首歌，或说「把《东风破》的歌词换成繁体」。');
+    }
+    final message = await _state.swapOnlineLyrics(
+      item.id,
+      traditional: toTraditional,
+    );
+    return AgentReply(message);
+  }
+
+  /// 「下载这首的 MV」：下载入库并关联到歌曲。
+  Future<AgentReply?> downloadMv(String input) async {
+    final text = input.trim();
+    if (!RegExp(r'(MV|mv|Mv)').hasMatch(text)) return null;
+    if (!RegExp(r'(下载|下下来|保存|存下来)').hasMatch(text)) return null;
+    final item = _songMentioned(text);
+    if (item == null) {
+      return const AgentReply('要下载哪首歌的 MV？先播放它，或说「下载《东风破》的 MV」。');
+    }
+    final message = await _state.downloadMv(item);
+    return AgentReply(message);
+  }
+
+  /// 「播放这首的 MV」：只播放已关联的 MV。
+  AgentReply? playMv(String input) {
+    final text = input.trim();
+    if (!RegExp(r'(MV|mv|Mv)').hasMatch(text)) return null;
+    if (!RegExp(r'(播放|看看|看一下|打开|放一下)').hasMatch(text)) return null;
+    final item = _songMentioned(text);
+    if (item == null) return const AgentReply('要播放哪首歌的 MV？先播放它，或说出歌名。');
+    final videoId = item.mvVideoId;
+    if (videoId == null) {
+      return AgentReply('《${item.title}》还没有下载 MV。说「下载这首的 MV」我先下下来。');
+    }
+    final video = _state.mediaForId(videoId);
+    if (video == null) {
+      return AgentReply('《${item.title}》关联的 MV 已不在媒体库里，可以重新说「下载这首的 MV」。');
+    }
+    _state.play(video);
+    return AgentReply('正在播放《${item.title}》的 MV。');
+  }
+
+  /// 「这首歌有 MV 吗」：检索 MV 并列出候选，不做下载。
+  Future<AgentReply?> findMv(String input) async {
+    final text = input.trim();
+    final mentionsMv = RegExp(r'(MV|mv|Mv|音乐录影|录影带|官方视频)').hasMatch(text);
+    if (!mentionsMv) return null;
+    if (RegExp(r'(下载|下下来|保存|存下来|换|重新)').hasMatch(text)) return null;
+    final item = _songMentioned(text);
+    final query = item == null
+        ? _deviceKeyword(text)
+        : '${item.title} ${item.artist}'.trim();
+    if (query == null || query.isEmpty) {
+      return const AgentReply('想查哪首歌的 MV？说「《东风破》有 MV 吗」这样就行。');
+    }
+    final title = item?.title ?? query;
+    if (item?.mvVideoId != null) {
+      final video = _state.mediaForId(item!.mvVideoId!);
+      if (video != null) {
+        return AgentReply(
+            '《${item.title}》的 MV 已经在库里（${video.resolution ?? '已下载'}），'
+            '说「播放这首的 MV」就能看。');
+      }
+    }
+    // 三家一起查，按名称+歌手过滤后合并去重。
+    final results = await Future.wait(<Future<
+        List<
+            ({String name, String artist, Duration duration, String source})>>>[
+      _searchQqMv(query, title, item),
+      _searchNeteaseMv(query, title, item),
+      _searchKugouMv(query, title, item),
+    ]);
+    final seen = <String>{};
+    final merged =
+        <({String name, String artist, Duration duration, String source})>[];
+    for (final list in results) {
+      for (final mv in list) {
+        final key = '${mv.name}.${mv.duration.inSeconds ~/ 3}';
+        if (!seen.add(key)) continue;
+        merged.add(mv);
+      }
+    }
+    if (merged.isEmpty) {
+      return AgentReply('QQ 音乐、网易云、酷狗都没有找到「$title」的 MV。');
+    }
+    final lines = <String>[];
+    for (var index = 0; index < merged.length && index < 6; index++) {
+      final mv = merged[index];
+      final seconds = mv.duration.inSeconds;
+      final length = mv.duration <= Duration.zero
+          ? ''
+          : ' · ${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+      lines.add('${index + 1}. ${mv.name} · ${mv.artist}$length（${mv.source}）');
+    }
+    return AgentReply(
+        '找到 ${merged.length} 个「$title」的 MV：\n${lines.join('\n')}\n'
+        '说「下载这首的 MV」我会取三家最高的清晰度（优先 720p 以上）。');
+  }
+
+  Future<List<({String name, String artist, Duration duration, String source})>>
+      _searchQqMv(String query, String title, MediaItem? item) async {
+    final catalog = QqMvCatalog();
+    try {
+      final hits = await catalog.search(query);
+      return [
+        for (final mv in hits)
+          if (titlesMatch(mv.name, title) && _artistLike(mv.artist, item))
+            (
+              name: mv.name,
+              artist: mv.artist,
+              duration: mv.duration,
+              source: 'QQ 音乐'
+            ),
+      ];
+    } on Object {
+      return const [];
+    } finally {
+      catalog.close();
+    }
+  }
+
+  Future<List<({String name, String artist, Duration duration, String source})>>
+      _searchNeteaseMv(String query, String title, MediaItem? item) async {
+    final catalog = NeteaseMvCatalog();
+    try {
+      final hits = await catalog.search(query);
+      return [
+        for (final mv in hits)
+          if (titlesMatch(mv.name, title) && _artistLike(mv.artist, item))
+            (
+              name: mv.name,
+              artist: mv.artist,
+              duration: mv.duration,
+              source: '网易云音乐'
+            ),
+      ];
+    } on Object {
+      return const [];
+    } finally {
+      catalog.close();
+    }
+  }
+
+  Future<List<({String name, String artist, Duration duration, String source})>>
+      _searchKugouMv(String query, String title, MediaItem? item) async {
+    final catalog = KugouMvCatalog();
+    try {
+      final hits = await catalog.search(query);
+      return [
+        for (final mv in hits)
+          if (titlesMatch(mv.name, title) && _artistLike(mv.singer, item))
+            (
+              name: mv.name,
+              artist: mv.singer,
+              duration: mv.duration,
+              source: '酷狗音乐'
+            ),
+      ];
+    } on Object {
+      return const [];
+    } finally {
+      catalog.close();
+    }
+  }
+
+  bool _artistLike(String artist, MediaItem? item) {
+    if (item == null) return true;
+    final songArtist = item.artist.trim();
+    if (songArtist.isEmpty || songArtist.startsWith('未知')) return true;
+    return artist.contains(songArtist) || songArtist.contains(artist);
+  }
+
+  /// 识别「批量找 MV」：返回要处理的歌曲；不是这类指令时返回 null。
+  List<MediaItem>? batchMvSongs(String input) {
+    final text = input.trim();
+    if (!RegExp(r'(MV|mv|Mv)').hasMatch(text)) return null;
+    final batch = RegExp(r'(批量|都|全部|每首|挨个|一起|这些|这几首|若干)').hasMatch(text) ||
+        RegExp(r'\d+\s*首').hasMatch(text);
+    if (!batch) return null;
+    final limitMatch = RegExp(r'(\d+)\s*首').firstMatch(text);
+    final limit = (int.tryParse(limitMatch?.group(1) ?? '') ?? 5).clamp(1, 8);
+    var pool = _state.queueItems
+        .where((item) => item.kind == MediaKind.audio)
+        .toList();
+    if (pool.isEmpty || RegExp(r'最近|新加|添加|收藏').hasMatch(text)) {
+      pool = _state.audioItems.toList();
+    }
+    return pool
+        .where((song) => song.mvVideoId == null)
+        .take(limit)
+        .toList(growable: false);
+  }
+
+  Future<String> runBatchMv(List<MediaItem> songs,
+      {void Function(String message)? onProgress}) {
+    return _state.findMvForSongs(songs, onProgress: onProgress);
+  }
+
+  /// 「换成更清晰的 MV」：已有 MV 且存在更高清晰度时替换。
+  Future<AgentReply?> upgradeMv(String input) async {
+    final text = input.trim();
+    if (!RegExp(r'(MV|mv|Mv)').hasMatch(text)) return null;
+    final wants = RegExp(r'(更清晰|更清|高清|超清|升级|替换|换个|换成|重新下载)').hasMatch(text);
+    if (!wants) return null;
+    final item = _songMentioned(text);
+    if (item == null) {
+      return const AgentReply('要换哪首歌的 MV？先播放它，或说「把《东风破》的 MV 换成更清晰的」。');
+    }
+    final message = await _state.upgradeMv(item);
+    return AgentReply(message);
+  }
+
+  /// 「回到歌曲」：当前在放 MV 时切回对应的歌曲。
+  AgentReply? backToSong(String input) {
+    final text = input.trim();
+    if (!RegExp(r'(回到|返回|切回).{0,4}(歌曲|原曲|歌)').hasMatch(text)) return null;
+    final current = _state.currentItem;
+    final audioId = current?.mvForAudioId;
+    if (audioId == null) return null;
+    final song = _state.mediaForId(audioId);
+    if (song == null) {
+      return const AgentReply('对应的歌曲已经不在库里了。');
+    }
+    _state.play(song);
+    return AgentReply('已回到《${song.title}》。');
+  }
+
+  /// 「换一个封面」：联网找一张与当前不同的专辑封面并应用。
+  Future<AgentReply?> changeCover(String input) async {
+    final text = input.trim();
+    final wants = RegExp(r'(换|更换|替换|重新).{0,12}封面').hasMatch(text) ||
+        RegExp(r'封面.{0,8}(换|替换|不好看|不喜欢)').hasMatch(text);
+    if (!wants) return null;
+    final item = _songMentioned(text);
+    if (item == null) {
+      return const AgentReply('没找到要换封面的歌曲。可以先播放它，或说「换掉《东风破》的封面」。');
+    }
+    final message = await _state.changeArtwork(item.id);
+    return AgentReply(message);
+  }
+
+  /// 「校正/校准歌词」：定位歌曲后交给界面打开校正面板。
+  Future<AgentReply?> calibrateLyrics(String input) async {
+    final text = input.trim();
+    if (!RegExp(r'(校正|校准|对齐).{0,6}歌词').hasMatch(text)) return null;
+    final item = _songMentioned(text);
+    if (item == null) {
+      return const AgentReply('没找到要校正的歌曲。可以先播放那首歌，或说出歌名，例如「校正《东风破》的歌词」。');
+    }
+    if (item.lyrics.isEmpty) {
+      return AgentReply('《${item.title}》还没有歌词，先下载或导入歌词再校正。');
+    }
+    final generated = await _state.ensureLyricsTimeline(item.id);
+    final note = generated ? '歌词原本没有时间轴，已按时长生成初稿；' : '';
+    return AgentReply('$note已打开《${item.title}》的歌词校正。',
+        sideAction: AgentCalibrateLyrics(mediaId: item.id, title: item.title));
+  }
+
+  /// 从一句话里定位歌曲：优先书名号内容，其次当前播放的音乐。
+  MediaItem? _songMentioned(String text) {
+    final quoted = RegExp(r'[《「"“]([^》」"”]{1,60})[》」"”]').firstMatch(text);
+    final name = quoted?.group(1)?.trim();
+    if (name != null && name.isNotEmpty) {
+      for (final item in _state.audioItems) {
+        if (item.title.contains(name) || name.contains(item.title)) return item;
+      }
+      return null;
+    }
+    final current = _state.currentItem;
+    return current != null && current.kind == MediaKind.audio ? current : null;
+  }
+
+  /// 匹配「这台设备上有没有 XXX」这类请求；不是这类请求时返回 null。
+  static final _deviceScope =
+      RegExp(r'(?:这台设备|本机|当前设备|这个设备|这台电脑|这个电脑|电脑上|手机上|平板上|设备上|硬盘里)');
+
+  Future<AgentReply?> searchDeviceFiles(String input) async {
+    final text = input.trim();
+    if (text.isEmpty || !_deviceScope.hasMatch(text)) return null;
+    final keyword = _deviceKeyword(text);
+    if (keyword == null) return null;
+    if (!DeviceFileSearch.supported) {
+      return const AgentReply('当前平台暂不支持搜索设备文件。');
+    }
+    final hits = await DeviceFileSearch.search(keyword);
+    if (hits.isEmpty) {
+      return AgentReply('这台设备上没有找到和「$keyword」相关的音频或视频。\n'
+          '我查的是忆光已授权的媒体文件夹和它自己的下载目录；系统里其他位置需要你先把这些文件夹添加为媒体来源。');
+    }
+    final known = <String>{
+      for (final item in _state.audioItems.followedBy(_state.videoItems))
+        item.path,
+    };
+    final lines = <String>[];
+    for (var index = 0; index < hits.length && index < 10; index++) {
+      final hit = hits[index];
+      final suffix = known.contains(hit.path) ? '（已在音乐库）' : '';
+      lines.add('${index + 1}. ${hit.name}$suffix\n   位置：${hit.folder}');
+    }
+    final more = hits.length > 10 ? '\n只显示前 10 个。' : '';
+    return AgentReply('这台设备上找到 ${hits.length} 个相关的${hits.first.kindLabel}文件：\n'
+        '${lines.join('\n')}$more');
+  }
+
+  /// 从一句话里取出要搜的文件名：优先引号内容，否则去掉口令词。
+  String? _deviceKeyword(String text) {
+    final quoted = RegExp(r'[《「"“]([^》」"”]{1,60})[》」"”]').firstMatch(text);
+    if (quoted != null) {
+      final value = quoted.group(1)!.trim();
+      if (value.isNotEmpty) return value;
+    }
+    final value = text
+        .replaceAll(_deviceScope, ' ')
+        .replaceAll(
+            RegExp(r'(帮我|请|麻烦|给我|能|可以|一下|找找|找|搜索|搜|查询|查|看看|看|'
+                r'有没有|有|没有|在|的)'),
+            ' ')
+        .replaceAll(
+            RegExp(r'(这首歌|这个文件|这个视频|歌曲|歌|文件|视频|音频|吗|呢|？|\?|。|！|!)'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (value.isEmpty || value.length > 60) return null;
+    return value;
   }
 
   AgentReply submit(String input) {

@@ -195,7 +195,7 @@ extension LyricLibraryState on LumioAppState {
 
   String lyricEntrySourceLabel(LyricLibraryEntry entry) => entry.source
               .startsWith(_onlineLyricSourcePrefix) &&
-          RegExp(r'^\d+$')
+          RegExp(r'^(?:n163-)?\d+$')
               .hasMatch(entry.source.substring(_onlineLyricSourcePrefix.length))
       ? '在线下载'
       : entry.source;
