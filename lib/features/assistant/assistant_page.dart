@@ -68,6 +68,10 @@ class _AssistantPageState extends State<AssistantPage> {
 
   final _input = TextEditingController();
   final _focus = FocusNode();
+
+  /// 输入框与发送按钮共用一个点击区域：软键盘弹出时点按钮不会先被当成
+  /// 「点了输入框外面」，避免收键盘导致的布局位移把这次点击吞掉。
+  static const _composerGroup = Object();
   final _scroll = ScrollController();
   final _messages = <({String text, bool fromUser})>[];
   late final _session = AgentSession(widget.state);
@@ -76,6 +80,7 @@ class _AssistantPageState extends State<AssistantPage> {
   ({int revision, String id})? _playbackRequest;
   final _attachments = <PickedAttachment>[];
   String? _attachmentStatus;
+  bool _thinking = false;
   final _history = const AssistantHistoryStore();
   List<AssistantMessageRecord> _previousSession = const [];
 
@@ -199,11 +204,45 @@ class _AssistantPageState extends State<AssistantPage> {
     });
   }
 
+  /// 任何一步失败都要给用户一句话，不能点了没反应。
+  Future<void> _guardSubmit(String text) async {
+    try {
+      await _submit(text);
+    } on Object catch (error) {
+      if (!mounted) return;
+      _setThinking(false);
+      _appendMessage('处理这条指令时出错：$error');
+    }
+  }
+
   Future<void> _submit(String text) async {
+    // 上一轮还在等模型时不允许再次提交，否则同一句话会触发多次模型调用。
+    if (_thinking) return;
+    // 主动收键盘：软键盘不挡回复，也避免它自己收起时再动一次布局。
+    _focus.unfocus();
     final request = text.trim();
     if (request.isEmpty && _attachments.isEmpty) return;
     if (_attachments.isNotEmpty && await _handleAttachments(request)) return;
     if (request.isEmpty) return;
+    // 先交给模型：理解不了再退回关键词分支。
+    final client = widget.state.aiClient;
+    if (client != null) {
+      _setThinking(true);
+      // 发送后立即清空，避免输入框还留着文字让人以为没发出去。
+      _input.clear();
+      AgentReply? aiReply;
+      try {
+        aiReply = await _session.runAi(request, client);
+      } finally {
+        // 模型层抛异常时也要收起等待状态，不能让按钮一直卡在「正在处理」。
+        if (mounted) _setThinking(false);
+      }
+      if (!mounted) return;
+      if (aiReply != null) {
+        await _commitReply(request, aiReply);
+        return;
+      }
+    }
     final deviceReply = await _session.searchDeviceFiles(request);
     if (!mounted) return;
     if (deviceReply != null) {
@@ -214,6 +253,12 @@ class _AssistantPageState extends State<AssistantPage> {
     if (!mounted) return;
     if (scriptReply != null) {
       _appendLocalReply(request, scriptReply);
+      return;
+    }
+    final timerReply = await _session.sleepTimer(request);
+    if (!mounted) return;
+    if (timerReply != null) {
+      _appendLocalReply(request, timerReply);
       return;
     }
     final appUpdateReply = await _session.upgradeApp(request);
@@ -289,10 +334,36 @@ class _AssistantPageState extends State<AssistantPage> {
       }
       return;
     }
-    final client = widget.state.aiClient;
-    final reply = client == null
-        ? _session.submit(request)
-        : await _session.submitWithAi(request, client);
+    final reply = _session.submit(request);
+    if (!mounted) return;
+    await _commitReply(request, reply);
+    if (!mounted) return;
+    if (client == null && reply.text.startsWith('暂不支持')) {
+      _appendMessage('当前没有接入大模型，只能用固定句式。到「设置 → 智能辅助」配置模型后，'
+          '可以说得更随意，例如「把这首歌的 MV 换成更清晰的」。');
+    }
+  }
+
+  /// 统一的落盘动作：写入对话、清空输入、执行附带动作。
+  /// 模型首轮可能要等十几秒，先给一条占位消息，避免用户以为没反应而重复发送。
+  static const _thinkingText = '正在理解你的指令…';
+
+  void _setThinking(bool value) {
+    if (!mounted || _thinking == value) return;
+    setState(() {
+      _thinking = value;
+      if (value) {
+        if (_messages.isNotEmpty && _messages.last.text == _thinkingText)
+          return;
+        _messages.add((text: _thinkingText, fromUser: false));
+      } else if (_messages.isNotEmpty && _messages.last.text == _thinkingText) {
+        _messages.removeLast();
+      }
+    });
+    if (value) _scrollToLatest();
+  }
+
+  Future<void> _commitReply(String request, AgentReply reply) async {
     if (!mounted) return;
     setState(() {
       _recordReply(reply);
@@ -497,6 +568,14 @@ class _AssistantPageState extends State<AssistantPage> {
         // 校正面板针对当前播放的歌曲，指向别的歌时先切过去。
         if (state.currentItem?.id != item.id) state.play(item);
         await showLyricCalibration(context, state);
+      case AgentToolCall(:final tool, :final args):
+        final reply =
+            await _session.runTool(tool, args, onProgress: _appendMessage);
+        if (!mounted) return;
+        _appendMessage(reply.text);
+        if (reply.sideAction case final side?) {
+          await _runSideAction(side);
+        }
       case AgentDownloadOnline(:final title, :final artist):
         _appendMessage('正在下载「$title」…');
         try {
@@ -795,11 +874,12 @@ class _AssistantPageState extends State<AssistantPage> {
             TextField(
               controller: _input,
               focusNode: _focus,
+              groupId: _composerGroup,
               maxLength: 240,
               minLines: inConversation ? 1 : 2,
               maxLines: 3,
               textInputAction: TextInputAction.send,
-              onSubmitted: _submit,
+              onSubmitted: _guardSubmit,
               decoration: InputDecoration(
                 hintText: inConversation ? '继续提问或下达指令' : '想听什么，或想找哪段视频？',
                 counterText: '',
@@ -813,10 +893,14 @@ class _AssistantPageState extends State<AssistantPage> {
             ),
             Row(
               children: [
-                IconButton(
-                  tooltip: '添加图片或文件',
-                  onPressed: _attachmentStatus == null ? _showAttachMenu : null,
-                  icon: const Icon(Icons.add_rounded),
+                TextFieldTapRegion(
+                  groupId: _composerGroup,
+                  child: IconButton(
+                    tooltip: '添加图片或文件',
+                    onPressed:
+                        _attachmentStatus == null ? _showAttachMenu : null,
+                    icon: const Icon(Icons.add_rounded),
+                  ),
                 ),
                 Expanded(
                   child: _attachmentStatus != null || _attachments.isNotEmpty
@@ -831,15 +915,31 @@ class _AssistantPageState extends State<AssistantPage> {
                 ),
                 ValueListenableBuilder(
                   valueListenable: _input,
-                  builder: (context, value, _) => IconButton.filled(
-                    tooltip: '发送',
-                    onPressed:
-                        (value.text.trim().isEmpty && _attachments.isEmpty) ||
-                                _attachmentStatus != null
-                            ? null
-                            : () => _submit(value.text),
-                    icon: const Icon(Icons.arrow_upward_rounded),
-                  ),
+                  builder: (context, value, _) {
+                    final canSend = !_thinking &&
+                        (value.text.trim().isNotEmpty ||
+                            _attachments.isNotEmpty) &&
+                        _attachmentStatus == null;
+                    return TextFieldTapRegion(
+                      groupId: _composerGroup,
+                      child: IconButton(
+                        tooltip: _thinking ? '正在处理' : '发送',
+                        onPressed:
+                            canSend ? () => _guardSubmit(value.text) : null,
+                        // 用淡底代替实心主色：可发送时只是轻微高亮，不会突然变成一块纯色。
+                        // 处理中也保留箭头，只把颜色压淡，按钮位置和形状不要跳变。
+                        style: IconButton.styleFrom(
+                          backgroundColor: canSend
+                              ? colors.primary.withValues(alpha: 0.16)
+                              : null,
+                          foregroundColor: canSend ? colors.primary : null,
+                          disabledForegroundColor:
+                              colors.primary.withValues(alpha: 0.45),
+                        ),
+                        icon: const Icon(Icons.arrow_upward_rounded),
+                      ),
+                    );
+                  },
                 ),
               ],
             ),

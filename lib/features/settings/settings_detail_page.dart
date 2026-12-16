@@ -12,6 +12,7 @@ import '../../shared/widgets/lyrics_export_action.dart';
 import '../../shared/widgets/portable_backup_action.dart';
 import '../../shared/widgets/theme_art.dart';
 import '../music/lyric_library_page.dart';
+import '../music/sleep_timer_sheet.dart';
 import 'settings_theme.dart';
 import 'webdav_backup_page.dart';
 
@@ -491,29 +492,8 @@ class SettingsDetailPage extends StatelessWidget {
                     leading: const Icon(Icons.timer_rounded),
                     title: const Text('睡眠定时器'),
                     subtitle: Text(state.sleepTimerLabel),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                    child: Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      children: <Widget>[
-                        OutlinedButton(
-                          onPressed: () =>
-                              state.setSleepTimer(const Duration(minutes: 15)),
-                          child: const Text('15 分钟'),
-                        ),
-                        OutlinedButton(
-                          onPressed: () =>
-                              state.setSleepTimer(const Duration(minutes: 30)),
-                          child: const Text('30 分钟'),
-                        ),
-                        TextButton(
-                          onPressed: state.cancelSleepTimer,
-                          child: const Text('取消'),
-                        ),
-                      ],
-                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => showSleepTimerSheet(context, state),
                   ),
                   ListTile(
                     leading: const Icon(Icons.repeat_on_rounded),

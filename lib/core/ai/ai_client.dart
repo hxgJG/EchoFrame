@@ -59,6 +59,41 @@ class AiConfig {
 /// 模型返回的动作；解析失败返回 null。
 enum AiDownloadAction { retrySame, nextSource, stop }
 
+/// 一次模型调用的失败原因。智能体需要区分这些情况：超时可以重试，
+/// 拒答不能换模型绕过，截断则说明输出被上限截掉。
+enum AiFailureKind { timeout, network, http, refused, truncated }
+
+/// 一次对话调用的结果：成功时带正文与结束原因，失败时带分类后的原因。
+class AiReply {
+  const AiReply.content(
+    this.text, {
+    this.finishReason,
+    this.completionTokens,
+  })  : failure = null,
+        message = null,
+        statusCode = null;
+
+  const AiReply.error(
+    AiFailureKind this.failure,
+    this.message, {
+    this.statusCode,
+  })  : text = null,
+        finishReason = null,
+        completionTokens = null;
+
+  final String? text;
+  final AiFailureKind? failure;
+  final String? message;
+  final String? finishReason;
+  final int? completionTokens;
+  final int? statusCode;
+
+  bool get ok => text != null;
+
+  /// 输出被 max_tokens 截断，内容不完整，不能当作合法决策。
+  bool get truncated => finishReason == 'length';
+}
+
 /// 连接自检结果：模型列表与一次最小对话分别记录。
 class AiProbeResult {
   const AiProbeResult({
@@ -106,6 +141,130 @@ class AiClient {
   ) {
     if (!config.usable) return Future<Map<String, Object?>?>.value();
     return _ask('agent', payload, systemPrompt: systemPrompt);
+  }
+
+  /// 供智能体循环使用的对话调用：返回正文、结束原因与用量，失败按原因分类。
+  ///
+  /// 与 [completeJson] 的区别是不读缓存、保留 `finish_reason`，让调用方
+  /// 能区分「输出被截断」「模型拒答」和「网络失败」，而不是一律当成空结果。
+  Future<AiReply> completeChat({
+    required String systemPrompt,
+    required Map<String, Object?> payload,
+    int maxTokens = 500,
+    bool jsonObject = true,
+    Duration? timeout,
+  }) async {
+    final endpoints = config.normalizedBaseUrls;
+    if (!config.usable || endpoints.isEmpty) {
+      return const AiReply.error(AiFailureKind.network, '模型未配置。');
+    }
+    final body = jsonEncode(<String, Object?>{
+      'model': config.model.trim(),
+      'temperature': 0,
+      'max_tokens': maxTokens,
+      if (jsonObject)
+        'response_format': <String, Object?>{'type': 'json_object'},
+      'messages': <Map<String, String>>[
+        {'role': 'system', 'content': systemPrompt},
+        {'role': 'user', 'content': jsonEncode(payload)},
+      ],
+    });
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      if (config.apiKey.trim().isNotEmpty)
+        'Authorization': 'Bearer ${config.apiKey.trim()}',
+    };
+    AiFailureKind lastFailure = AiFailureKind.network;
+    String lastMessage = '没有可用的服务地址。';
+    int? lastStatus;
+    for (final base in endpoints) {
+      final http.Response response;
+      try {
+        response = await _client
+            .post(Uri.parse('$base/chat/completions'),
+                headers: headers, body: body)
+            .timeout(timeout ?? this.timeout);
+      } on TimeoutException {
+        lastFailure = AiFailureKind.timeout;
+        lastMessage = '模型响应超时。';
+        continue;
+      } on http.ClientException catch (error) {
+        lastFailure = AiFailureKind.network;
+        lastMessage = '无法连接模型服务：${error.message}';
+        continue;
+      }
+      final status = response.statusCode;
+      if (status >= 500) {
+        lastFailure = AiFailureKind.http;
+        lastMessage = '模型服务返回 HTTP $status。';
+        lastStatus = status;
+        continue;
+      }
+      if (status < 200 || status >= 300) {
+        // 4xx 通常是地址、模型名或密钥配置问题，换地址也没有意义。
+        return AiReply.error(
+          AiFailureKind.http,
+          '模型服务返回 HTTP $status。',
+          statusCode: status,
+        );
+      }
+      return _readChatReply(
+          utf8.decode(response.bodyBytes, allowMalformed: true));
+    }
+    return AiReply.error(lastFailure, lastMessage, statusCode: lastStatus);
+  }
+
+  AiReply _readChatReply(String body) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(body);
+    } on FormatException {
+      return const AiReply.error(AiFailureKind.http, '模型返回的不是 JSON。');
+    }
+    if (decoded is! Map) {
+      return const AiReply.error(AiFailureKind.http, '模型返回格式不正确。');
+    }
+    final choices = decoded['choices'];
+    if (choices is! List || choices.isEmpty) {
+      final error = decoded['error'];
+      final message = error is Map && error['message'] is String
+          ? '${error['message']}'
+          : null;
+      return AiReply.error(
+        AiFailureKind.refused,
+        message ?? '模型没有返回任何候选。',
+      );
+    }
+    final choice = choices.first;
+    if (choice is! Map) {
+      return const AiReply.error(AiFailureKind.http, '模型返回格式不正确。');
+    }
+    final finish = choice['finish_reason'];
+    final message = choice['message'];
+    final content = message is Map ? message['content'] : null;
+    final text = switch (content) {
+      final String value => value,
+      final List parts => parts
+          .whereType<Map>()
+          .map((part) => part['text'])
+          .whereType<String>()
+          .join('\n'),
+      _ => null,
+    };
+    final trimmed = text?.trim();
+    if (finish == 'content_filter') {
+      return const AiReply.error(AiFailureKind.refused, '模型拒绝了这次请求。');
+    }
+    if (trimmed == null || trimmed.isEmpty) {
+      return const AiReply.error(AiFailureKind.refused, '模型没有给出内容。');
+    }
+    final usage = decoded['usage'];
+    final tokens = usage is Map ? usage['completion_tokens'] : null;
+    return AiReply.content(
+      trimmed,
+      finishReason: finish is String ? finish : null,
+      completionTokens: tokens is int ? tokens : null,
+    );
   }
 
   /// 把图片交给支持视觉的模型回答；模型不支持图片时返回 null。

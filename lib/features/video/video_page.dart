@@ -88,11 +88,39 @@ class _VideoPageState extends State<VideoPage>
           ],
         ),
       ),
-      body: TabBarView(
-        controller: _tabController,
+      body: Column(
         children: <Widget>[
-          _VideoList(state: state),
-          _FolderList(state: state),
+          // 看视频时定时同样生效，这里常驻提示，避免用户忘了还在倒计时。
+          if (state.sleepTimerActive)
+            Material(
+              color: videoColor.withValues(alpha: 0.12),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                child: Row(
+                  children: <Widget>[
+                    Icon(Icons.bedtime_rounded, size: 18, color: videoColor),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text('定时关闭：${state.sleepTimerLabel}'),
+                    ),
+                    TextButton(
+                      onPressed: state.cancelSleepTimer,
+                      child: const Text('取消'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          Expanded(
+            child: TabBarView(
+              controller: _tabController,
+              children: <Widget>[
+                _VideoList(state: state),
+                _FolderList(state: state),
+              ],
+            ),
+          ),
         ],
       ),
     );

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:music_downloader/music_downloader.dart'
     show KugouMvCatalog, NeteaseMvCatalog, QqMvCatalog;
@@ -10,7 +12,9 @@ import '../core/models/media_item.dart';
 import '../core/models/playlist.dart';
 import '../platform/device_search/device_file_search.dart';
 import 'agent_ai.dart';
+import 'agent_loop.dart';
 import 'agent_query.dart';
+import 'agent_tools.dart';
 
 class AgentReply {
   const AgentReply(
@@ -73,6 +77,7 @@ class AgentSession {
 
   final LumioAppState _state;
   final _parser = const AgentQueryParser();
+  late final AgentToolRegistry _tools = _buildTools();
   AgentQuery? _previousQuery;
   AgentActionPlan? _pending;
   AgentReply? _candidates;
@@ -119,13 +124,14 @@ class AgentSession {
   }
 
   /// 「换一份繁体/简体歌词」：先从在线曲库找对应版本，找不到再本地转换。
-  Future<AgentReply?> convertLyricsScript(String input) async {
+  Future<AgentReply?> convertLyricsScript(String input,
+      {MediaItem? target, bool? traditional}) async {
     final text = input.trim();
-    final toTraditional = text.contains('繁体') || text.contains('繁體');
-    final toSimplified = text.contains('简体') || text.contains('簡體');
+    final toTraditional =
+        traditional ?? (text.contains('繁体') || text.contains('繁體'));
     final mentionsLyrics = text.contains('歌词') || text.contains('歌詞');
-    if ((!toTraditional && !toSimplified) || !mentionsLyrics) return null;
-    final item = _songMentioned(text);
+    if (target == null && !toTraditional && !mentionsLyrics) return null;
+    final item = target ?? _songMentioned(text);
     if (item == null) {
       return const AgentReply('没找到要转换的歌曲。可以先播放那首歌，或说「把《东风破》的歌词换成繁体」。');
     }
@@ -137,11 +143,13 @@ class AgentSession {
   }
 
   /// 「下载这首的 MV」：下载入库并关联到歌曲。
-  Future<AgentReply?> downloadMv(String input) async {
+  Future<AgentReply?> downloadMv(String input, {MediaItem? target}) async {
     final text = input.trim();
-    if (!RegExp(r'(MV|mv|Mv)').hasMatch(text)) return null;
-    if (!RegExp(r'(下载|下下来|保存|存下来)').hasMatch(text)) return null;
-    final item = _songMentioned(text);
+    if (target == null) {
+      if (!RegExp(r'(MV|mv|Mv)').hasMatch(text)) return null;
+      if (!RegExp(r'(下载|下下来|保存|存下来)').hasMatch(text)) return null;
+    }
+    final item = target ?? _songMentioned(text);
     if (item == null) {
       return const AgentReply('要下载哪首歌的 MV？先播放它，或说「下载《东风破》的 MV」。');
     }
@@ -150,11 +158,13 @@ class AgentSession {
   }
 
   /// 「播放这首的 MV」：只播放已关联的 MV。
-  AgentReply? playMv(String input) {
+  AgentReply? playMv(String input, {MediaItem? target}) {
     final text = input.trim();
-    if (!RegExp(r'(MV|mv|Mv)').hasMatch(text)) return null;
-    if (!RegExp(r'(播放|看看|看一下|打开|放一下)').hasMatch(text)) return null;
-    final item = _songMentioned(text);
+    if (target == null) {
+      if (!RegExp(r'(MV|mv|Mv)').hasMatch(text)) return null;
+      if (!RegExp(r'(播放|看看|看一下|打开|放一下)').hasMatch(text)) return null;
+    }
+    final item = target ?? _songMentioned(text);
     if (item == null) return const AgentReply('要播放哪首歌的 MV？先播放它，或说出歌名。');
     final videoId = item.mvVideoId;
     if (videoId == null) {
@@ -169,12 +179,16 @@ class AgentSession {
   }
 
   /// 「这首歌有 MV 吗」：检索 MV 并列出候选，不做下载。
-  Future<AgentReply?> findMv(String input) async {
+  Future<AgentReply?> findMv(String input, {MediaItem? target}) async {
     final text = input.trim();
-    final mentionsMv = RegExp(r'(MV|mv|Mv|音乐录影|录影带|官方视频)').hasMatch(text);
-    if (!mentionsMv) return null;
-    if (RegExp(r'(下载|下下来|保存|存下来|换|重新)').hasMatch(text)) return null;
-    final item = _songMentioned(text);
+    if (target == null) {
+      final mentionsMv = RegExp(r'(MV|mv|Mv|音乐录影|录影带|官方视频)').hasMatch(text);
+      if (!mentionsMv) return null;
+      if (RegExp(r'(下载|下下来|保存|存下来|换|重新)').hasMatch(text)) {
+        return null;
+      }
+    }
+    final item = target ?? _songMentioned(text);
     final query = item == null
         ? _deviceKeyword(text)
         : '${item.title} ${item.artist}'.trim();
@@ -353,6 +367,159 @@ class AgentSession {
     return AgentReply('已回到《${song.title}》。');
   }
 
+  /// 执行模型解析出的功能动作。
+  ///
+  /// 统一入口：先从注册表拿到工具定义，再按定义校验参数，最后执行。
+  /// 模型与关键词兜底共用这一条路径，不会各写一份实现。
+  Future<AgentReply> runTool(String tool, Map<String, Object?> args,
+      {void Function(String message)? onProgress}) async {
+    final spec = _tools.specFor(tool);
+    if (spec == null) return AgentReply('暂不支持「$tool」这个操作。');
+    final check = _tools.validate(tool, args);
+    if (!check.ok) {
+      return AgentReply('这个操作缺少信息：${check.errors.join(' ')}');
+    }
+    AgentToolResult result;
+    _tools.progressSink = onProgress;
+    try {
+      result =
+          await spec.execute(check.args).timeout(const Duration(seconds: 60));
+    } on TimeoutException {
+      result = const AgentToolResult.fail('操作超时。', code: 'timeout');
+    } on Object {
+      result = const AgentToolResult.fail('操作失败。', code: 'internal');
+    } finally {
+      _tools.progressSink = null;
+    }
+    if (result.payload case final AgentReply reply) return reply;
+    return AgentReply(result.ok ? '已完成。' : (result.error ?? '操作失败。'));
+  }
+
+  /// 模型给的动作参数里可能只带歌名：转成现有定位逻辑能识别的文本。
+  MediaItem? _toolTarget(Map<String, Object?> args) {
+    final title = '${args['title'] ?? ''}'.trim();
+    final artist = '${args['artist'] ?? ''}'.trim();
+    if (title.isEmpty) return _songMentioned('');
+    return _songMentioned('《$title》 ${artist.isNotEmpty ? artist : ''}');
+  }
+
+  AgentReply _runSleepTimerTool(Map<String, Object?> args) {
+    if (args['cancel'] == true) {
+      if (!_state.sleepTimerActive) return const AgentReply('当前没有开启定时关闭。');
+      _state.cancelSleepTimer();
+      return const AgentReply('已取消定时关闭。');
+    }
+    final songs = args['songs'];
+    if (songs is int && songs > 0) {
+      _state.setSleepTimerBySongs(songs);
+      return AgentReply('已设置定时：${_state.sleepTimerLabel}。');
+    }
+    final minutes = args['minutes'];
+    final hours = args['hours'];
+    Duration? duration;
+    if (hours is int && hours > 0) {
+      duration = Duration(hours: hours);
+    } else if (minutes is int && minutes > 0) {
+      duration = Duration(minutes: minutes);
+    }
+    if (duration == null) {
+      return const AgentReply('定时需要说明时长或首数，例如「15 分钟后关闭」。');
+    }
+    _state.setSleepTimer(duration,
+        finishCurrentSong: args['finishCurrentSong'] == true);
+    return AgentReply('已设置定时：${_state.sleepTimerLabel}。');
+  }
+
+  /// 「15 分钟后关闭」「听完 3 首后停止」「取消定时」这类睡眠定时指令。
+  Future<AgentReply?> sleepTimer(String input) async {
+    final text = input.trim();
+    final mentionsTimer =
+        RegExp(r'(定时|睡眠定时|计时|后关闭|后停止|停止播放|关闭播放)').hasMatch(text);
+    final mentionsSongs =
+        RegExp(r'\d{1,3}\s*首|[一二两三四五六七八九十]{1,3}\s*首').hasMatch(text);
+    final wantsStop = RegExp(r'(关闭|关掉|停止|停掉|暂停|停)').hasMatch(text);
+    if (!mentionsTimer && !(mentionsSongs && wantsStop)) return null;
+
+    if (RegExp(r'(取消|关闭|关掉|停掉|清除).{0,4}(定时|计时)|(定时|计时).{0,4}(取消|关闭|关掉)')
+        .hasMatch(text)) {
+      if (!_state.sleepTimerActive) return const AgentReply('当前没有开启定时关闭。');
+      _state.cancelSleepTimer();
+      return const AgentReply('已取消定时关闭。');
+    }
+
+    final finishSong = RegExp(r'(听完整首|听完这首|整首放完|这首放完|放完这首)').hasMatch(text);
+
+    final songMatch =
+        RegExp(r'(\d{1,3}|[一二两三四五六七八九十]{1,3})\s*首').firstMatch(text);
+    if (songMatch != null) {
+      final count = _parseSleepNumber(songMatch.group(1)!);
+      if (count != null && count > 0) {
+        _state.setSleepTimerBySongs(count);
+        return AgentReply('已设置定时：${_state.sleepTimerLabel}。');
+      }
+    }
+
+    final hourMatch =
+        RegExp(r'(\d{1,3}|[一二两三四五六七八九十半]{1,3})\s*(小时|钟头)').firstMatch(text);
+    if (hourMatch != null) {
+      final raw = hourMatch.group(1)!;
+      // 「半小时」按 30 分钟算，不能当成 30 小时。
+      final duration = raw == '半'
+          ? const Duration(minutes: 30)
+          : switch (_parseSleepNumber(raw)) {
+              final value? when value > 0 => Duration(hours: value),
+              _ => null,
+            };
+      if (duration != null) {
+        _state.setSleepTimer(duration, finishCurrentSong: finishSong);
+        return AgentReply('已设置定时：${_state.sleepTimerLabel}。');
+      }
+    }
+    final minuteMatch =
+        RegExp(r'(\d{1,3}|[一二两三四五六七八九十半]{1,3})\s*(分钟|分)').firstMatch(text);
+    if (minuteMatch != null) {
+      final minutes = _parseSleepNumber(minuteMatch.group(1)!);
+      if (minutes != null && minutes > 0) {
+        _state.setSleepTimer(Duration(minutes: minutes),
+            finishCurrentSong: finishSong);
+        return AgentReply('已设置定时：${_state.sleepTimerLabel}。');
+      }
+    }
+
+    return AgentReply('当前定时：${_state.sleepTimerLabel}。'
+        '可以说「15 分钟后关闭」「听完 3 首后停止」「听完整首 30 分钟后关闭」。');
+  }
+
+  /// 解析「三」「十五」「两」「半」这类中文数字；解析不了返回 null。
+  int? _parseSleepNumber(String raw) {
+    final digits = int.tryParse(raw);
+    if (digits != null) return digits;
+    const table = <String, int>{
+      '一': 1,
+      '两': 2,
+      '二': 2,
+      '三': 3,
+      '四': 4,
+      '五': 5,
+      '六': 6,
+      '七': 7,
+      '八': 8,
+      '九': 9,
+      '十': 10,
+      '半': 30,
+    };
+    if (raw == '半') return 30;
+    if (raw.length == 1) return table[raw];
+    if (raw.startsWith('十')) return 10 + (table[raw[1]] ?? 0);
+    if (raw.length == 2 && raw[1] == '十') return (table[raw[0]] ?? 0) * 10;
+    if (raw.length == 3 && raw[1] == '十') {
+      final head = table[raw[0]] ?? 0;
+      final tail = table[raw[2]] ?? 0;
+      return head * 10 + tail;
+    }
+    return null;
+  }
+
   /// 「当前版本」：回答忆光自身的安装版本。
   Future<AgentReply?> currentVersion(String input) async {
     final text = input.trim();
@@ -381,12 +548,12 @@ class AgentSession {
   }
 
   /// 「换一个封面」：联网找一张与当前不同的专辑封面并应用。
-  Future<AgentReply?> changeCover(String input) async {
+  Future<AgentReply?> changeCover(String input, {MediaItem? target}) async {
     final text = input.trim();
     final wants = RegExp(r'(换|更换|替换|重新).{0,12}封面').hasMatch(text) ||
         RegExp(r'封面.{0,8}(换|替换|不好看|不喜欢)').hasMatch(text);
-    if (!wants) return null;
-    final item = _songMentioned(text);
+    if (!wants && target == null) return null;
+    final item = target ?? _songMentioned(text);
     if (item == null) {
       return const AgentReply('没找到要换封面的歌曲。可以先播放它，或说「换掉《东风破》的封面」。');
     }
@@ -395,10 +562,12 @@ class AgentSession {
   }
 
   /// 「校正/校准歌词」：定位歌曲后交给界面打开校正面板。
-  Future<AgentReply?> calibrateLyrics(String input) async {
+  Future<AgentReply?> calibrateLyrics(String input, {MediaItem? target}) async {
     final text = input.trim();
-    if (!RegExp(r'(校正|校准|对齐).{0,6}歌词').hasMatch(text)) return null;
-    final item = _songMentioned(text);
+    if (!RegExp(r'(校正|校准|对齐).{0,6}歌词').hasMatch(text) && target == null) {
+      return null;
+    }
+    final item = target ?? _songMentioned(text);
     if (item == null) {
       return const AgentReply('没找到要校正的歌曲。可以先播放那首歌，或说出歌名，例如「校正《东风破》的歌词」。');
     }
@@ -434,6 +603,11 @@ class AgentSession {
     if (text.isEmpty || !_deviceScope.hasMatch(text)) return null;
     final keyword = _deviceKeyword(text);
     if (keyword == null) return null;
+    return searchDeviceFilesByKeyword(keyword);
+  }
+
+  /// 按关键词搜设备文件；模型与关键词分支共用这一个实现。
+  Future<AgentReply> searchDeviceFilesByKeyword(String keyword) async {
     if (!DeviceFileSearch.supported) {
       return const AgentReply('当前平台暂不支持搜索设备文件。');
     }
@@ -528,19 +702,29 @@ class AgentSession {
   }
 
   /// 先交给内置大模型理解，失败时退回规则解析。
-  Future<AgentReply> submitWithAi(String input, AiClient client) async {
+  ///
+  /// 模型现在可以多轮调用只读工具查看媒体库，再给出动作或回答；
+  /// 有副作用的动作仍转交界面预览与确认，不会在循环里直接执行。
+  /// 只走模型：模型没给出可用结果时返回 null，由调用方决定是否用关键词兜底。
+  Future<AgentReply?> runAi(String input, AiClient client) async {
     _pending = null;
-    final command = await AgentAiParser(client).parse(
-      input,
-      audioCount: _state.audioItems.length,
-      videoCount: _state.videoItems.length,
-      hasPreviousQuery: _previousQuery != null,
-      currentTitle: _state.currentItem?.title,
-      playing: _state.isPlaying,
-    );
-    if (command == null) return submit(input);
-    if (command.intent case final intent?) return _runIntent(intent);
-    return AgentReply(command.reply ?? '这条指令暂时无法执行。', sideAction: command.side);
+    final outcome =
+        await AgentLoop(client: client, registry: _tools).run(input);
+    if (outcome.command case final command?) {
+      if (command.intent case final intent?) return _runIntent(intent);
+      final sideAction = command.side;
+      // 快动作（查版本、设定时）直接执行并把结果当回复，避免「正在处理」这类空话；
+      // 下载、搜索这类耗时动作仍交给界面执行，好让进度逐条显示。
+      if (sideAction is AgentToolCall &&
+          (command.reply == null ||
+              const <String>{'app_version', 'sleep_timer'}
+                  .contains(sideAction.tool))) {
+        return runTool(sideAction.tool, sideAction.args);
+      }
+      return AgentReply(command.reply ?? '好的，正在处理。', sideAction: command.side);
+    }
+    if (outcome.text case final text?) return AgentReply(text);
+    return null;
   }
 
   AgentReply _runIntent(AgentIntent intent) {
@@ -874,4 +1058,306 @@ class AgentSession {
         '已请求播放「${item.title}」。',
         openVideo: item.kind == MediaKind.video,
       );
+
+  /// 登记智能体可用的工具。
+  ///
+  /// 只读工具在循环里自动执行，用来在回答前查看媒体库；有副作用的动作
+  /// 只登记定义，执行仍走界面确认后的 [runTool]，模型不能凭一句话直接写入。
+  AgentToolRegistry _buildTools() {
+    final registry = AgentToolRegistry();
+    registry.register(AgentToolSpec(
+      name: 'search_library',
+      description: '按歌名、歌手、专辑或关键词查找媒体库，返回匹配数量和前几条摘要。只读。',
+      risk: AgentToolRisk.readOnly,
+      params: const <AgentParam>[
+        AgentParam(name: 'keyword', maxLength: 60),
+        AgentParam(name: 'title', maxLength: 60),
+        AgentParam(name: 'artist', maxLength: 60),
+        AgentParam(name: 'album', maxLength: 60),
+        AgentParam(
+          name: 'kind',
+          type: AgentParamType.enumeration,
+          values: <String>['audio', 'video'],
+        ),
+        AgentParam(
+          name: 'limit',
+          type: AgentParamType.integer,
+          minimum: 1,
+          maximum: 20,
+        ),
+      ],
+      execute: _searchLibraryTool,
+    ));
+    registry.register(AgentToolSpec(
+      name: 'library_info',
+      description: '查看媒体库规模、歌单名称、当前播放和睡眠定时。只读。',
+      risk: AgentToolRisk.readOnly,
+      execute: _libraryInfoTool,
+    ));
+
+    const titleArtist = <AgentParam>[
+      AgentParam(name: 'title', maxLength: 60),
+      AgentParam(name: 'artist', maxLength: 60),
+    ];
+    void sideEffect(
+      String name,
+      String description,
+      Future<AgentReply> Function(Map<String, Object?> args) body, {
+      List<AgentParam> params = const <AgentParam>[],
+    }) {
+      registry.register(AgentToolSpec(
+        name: name,
+        description: description,
+        risk: AgentToolRisk.sideEffect,
+        params: params,
+        execute: (args) async => AgentToolResult.ok(
+          const <String, Object?>{},
+          payload: await body(args),
+        ),
+      ));
+    }
+
+    sideEffect(
+      'sleep_timer',
+      '设置或取消睡眠定时（按分钟、小时或首数）。',
+      (args) async => _runSleepTimerTool(args),
+      params: const <AgentParam>[
+        AgentParam(
+            name: 'minutes',
+            type: AgentParamType.integer,
+            minimum: 1,
+            maximum: 1440),
+        AgentParam(
+            name: 'hours',
+            type: AgentParamType.integer,
+            minimum: 1,
+            maximum: 24),
+        AgentParam(
+            name: 'songs',
+            type: AgentParamType.integer,
+            minimum: 1,
+            maximum: 500),
+        AgentParam(name: 'cancel', type: AgentParamType.boolean),
+        AgentParam(name: 'finishCurrentSong', type: AgentParamType.boolean),
+      ],
+    );
+    sideEffect(
+      'app_version',
+      '回答忆光当前版本。',
+      (args) async => AgentReply(await _state.describeCurrentVersion()),
+    );
+    sideEffect(
+      'upgrade_app',
+      '检查并安装最新版本。',
+      (args) async => AgentReply(await _state.upgradeToLatest()),
+    );
+    sideEffect(
+      'change_cover',
+      '给一首歌换一张专辑封面。',
+      (args) async {
+        final target = _toolTarget(args);
+        if (target == null) {
+          return const AgentReply('想换哪首歌的封面？先播放它，或说出歌名。');
+        }
+        return await changeCover('', target: target) ??
+            const AgentReply('换封面失败。');
+      },
+      params: titleArtist,
+    );
+    sideEffect(
+      'lyrics_script',
+      '把一首歌的歌词换成繁体或简体。',
+      (args) async {
+        final target = _toolTarget(args);
+        if (target == null) {
+          return const AgentReply('想换哪首歌的歌词？先播放它，或说出歌名。');
+        }
+        return await convertLyricsScript(
+              '',
+              target: target,
+              traditional: args['traditional'] != false,
+            ) ??
+            const AgentReply('换歌词失败。');
+      },
+      params: const <AgentParam>[
+        AgentParam(name: 'title', maxLength: 60),
+        AgentParam(name: 'artist', maxLength: 60),
+        AgentParam(name: 'traditional', type: AgentParamType.boolean),
+      ],
+    );
+    sideEffect(
+      'calibrate_lyrics',
+      '打开一首歌的歌词校正。',
+      (args) async {
+        final target = _toolTarget(args);
+        if (target == null) {
+          return const AgentReply('想校正哪首歌的歌词？先播放它，或说出歌名。');
+        }
+        return await calibrateLyrics('', target: target) ??
+            const AgentReply('无法打开歌词校正。');
+      },
+      params: titleArtist,
+    );
+    sideEffect(
+      'find_mv',
+      '查询一首歌有没有 MV。',
+      (args) async {
+        final target = _toolTarget(args);
+        if (target == null) {
+          return const AgentReply('想查哪首歌的 MV？先播放它，或说出歌名。');
+        }
+        return await findMv('', target: target) ??
+            const AgentReply('查不到这首的 MV。');
+      },
+      params: titleArtist,
+    );
+    sideEffect(
+      'download_mv',
+      '下载一首歌的 MV 并关联到歌曲。',
+      (args) async {
+        final target = _toolTarget(args);
+        if (target == null) {
+          return const AgentReply('想下载哪首歌的 MV？先播放它，或说出歌名。');
+        }
+        return await downloadMv('', target: target) ??
+            const AgentReply('下载 MV 失败。');
+      },
+      params: titleArtist,
+    );
+    sideEffect(
+      'play_mv',
+      '播放一首歌的 MV。',
+      (args) async {
+        final target = _toolTarget(args);
+        if (target == null) {
+          return const AgentReply('想播放哪首歌的 MV？先播放它，或说出歌名。');
+        }
+        return playMv('', target: target) ?? const AgentReply('没有可播放的 MV。');
+      },
+      params: titleArtist,
+    );
+    sideEffect(
+      'batch_download_mv',
+      '批量下载多首歌的 MV。scope 可选 queue / recent / favorites / library。',
+      (args) async {
+        final scope = '${args['scope'] ?? 'queue'}';
+        final limit = (args['limit'] as int?) ?? 5;
+        final pool = switch (scope) {
+          'recent' => _state.audioItems.toList(),
+          'favorites' =>
+            _state.audioItems.where((item) => item.isFavorite).toList(),
+          'library' => _state.audioItems.toList(),
+          _ => _state.queueItems
+              .where((item) => item.kind == MediaKind.audio)
+              .toList(),
+        };
+        final songs = pool
+            .where((song) => song.mvVideoId == null)
+            .take(limit.clamp(1, 8))
+            .toList(growable: false);
+        if (songs.isEmpty) {
+          return const AgentReply('这些歌都已经有 MV 了，没有需要下载的。');
+        }
+        final summary = await _state.findMvForSongs(songs,
+            onProgress: registry.emitProgress);
+        return AgentReply(summary);
+      },
+      params: const <AgentParam>[
+        AgentParam(
+          name: 'scope',
+          type: AgentParamType.enumeration,
+          values: <String>['queue', 'recent', 'favorites', 'library'],
+        ),
+        AgentParam(
+          name: 'limit',
+          type: AgentParamType.integer,
+          minimum: 1,
+          maximum: 8,
+        ),
+      ],
+    );
+    sideEffect(
+      'search_device_files',
+      '在设备上按关键词搜索音频或视频文件，返回路径与是否已入库。',
+      (args) async {
+        final keyword = '${args['keyword'] ?? ''}'.trim();
+        if (keyword.isEmpty) return const AgentReply('要搜什么文件？给个关键词。');
+        return searchDeviceFilesByKeyword(keyword);
+      },
+      params: const <AgentParam>[
+        AgentParam(name: 'keyword', required: true, maxLength: 40),
+      ],
+    );
+    sideEffect(
+      'upgrade_mv_quality',
+      '把已下载的 MV 换成更清晰的版本。',
+      (args) async {
+        final target = _toolTarget(args);
+        if (target == null) {
+          return const AgentReply('要换哪首歌的 MV？先播放它，或说出歌名。');
+        }
+        return AgentReply(await _state.upgradeMv(target));
+      },
+      params: titleArtist,
+    );
+    return registry;
+  }
+
+  Future<AgentToolResult> _searchLibraryTool(Map<String, Object?> args) async {
+    final kind = switch (args['kind']) {
+      'audio' => MediaKind.audio,
+      'video' => MediaKind.video,
+      _ => null,
+    };
+    final query = AgentQuery(
+      keyword: args['keyword'] as String?,
+      title: args['title'] as String?,
+      artist: args['artist'] as String?,
+      album: args['album'] as String?,
+      kind: kind,
+      limit: (args['limit'] as int?) ?? 10,
+    );
+    final items = query.apply(_state.audioItems.followedBy(_state.videoItems));
+    return AgentToolResult.ok(<String, Object?>{
+      'total': items.length,
+      'items': <Map<String, Object?>>[
+        for (final item in items.take(8))
+          <String, Object?>{
+            'title': item.title,
+            'artist': item.artist,
+            'album': item.album,
+            'kind': item.kind.name,
+            'minutes': (item.duration.inSeconds / 60).round(),
+            'favorite': item.isFavorite,
+            'playCount': item.playCount,
+            'hasMv': (item.mvVideoId ?? '').isNotEmpty,
+            'available': isAvailable(item),
+          },
+      ],
+    });
+  }
+
+  Future<AgentToolResult> _libraryInfoTool(Map<String, Object?> args) async {
+    final current = _state.currentItem;
+    return AgentToolResult.ok(<String, Object?>{
+      'audioCount': _state.audioItems.length,
+      'videoCount': _state.videoItems.length,
+      'playlists': <Map<String, Object?>>[
+        for (final playlist in _state.playlists)
+          <String, Object?>{
+            'name': playlist.name,
+            'count': playlist.mediaIds.length,
+          },
+      ],
+      'nowPlaying': current == null
+          ? null
+          : <String, Object?>{
+              'title': current.title,
+              'artist': current.artist,
+              'kind': current.kind.name,
+              'playing': _state.isPlaying,
+            },
+      if (_state.sleepTimerActive) 'sleepTimer': _state.sleepTimerLabel,
+    });
+  }
 }

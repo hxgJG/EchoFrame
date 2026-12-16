@@ -4,7 +4,7 @@ part of 'app_state.dart';
 /// 拆到独立 part 只为可读性，状态仍由 LumioAppState 独占，订阅关系未变。
 extension PlaybackState on LumioAppState {
   void play(MediaItem item, {Duration? startPosition}) =>
-      _play(item, startPosition: startPosition);
+      _play(item, startPosition: startPosition, manual: true);
 
   /// 播放一首不在音乐库里的临时音频（在线试听）：不写库、不参与扫描，
   /// 队列只保留这一首，避免把临时文件混进用户歌单。
@@ -12,7 +12,7 @@ extension PlaybackState on LumioAppState {
     _transientMedia[item.id] = item;
     _mediaByIdCache = null;
     _queueIds = <String>[item.id];
-    _play(item, useExplicitQueue: true);
+    _play(item, useExplicitQueue: true, manual: true);
   }
 
   /// 清理不再使用的试听条目与文件。
@@ -33,8 +33,16 @@ extension PlaybackState on LumioAppState {
   }
 
   void _play(MediaItem item,
-      {Duration? startPosition, bool useExplicitQueue = false}) {
+      {Duration? startPosition,
+      bool useExplicitQueue = false,
+      bool manual = false}) {
     final revision = ++_playbackStartRevision;
+    // 用户主动点歌时，歌曲维度至少再留一首，避免刚点就被定时停掉。
+    if (manual &&
+        _sleepTimerMode == SleepTimerMode.songs &&
+        _sleepTimerSongs < 1) {
+      _sleepTimerSongs = 1;
+    }
     if (item.sourceId == portableMediaSource) {
       _playbackError = '这是备份中的媒体记录，尚未关联本机文件。请添加或扫描对应音视频后再播放。';
       _notify();
@@ -431,21 +439,16 @@ extension PlaybackState on LumioAppState {
     _notify();
   }
 
-  void setSleepTimer(Duration duration) {
-    _sleepTimer?.cancel();
-    _sleepFadeTimer?.cancel();
+  /// 时间维度定时：到点暂停；[finishCurrentSong] 为真时等本首放完再停。
+  void setSleepTimer(Duration duration, {bool finishCurrentSong = false}) {
+    _cancelSleepTimers();
     _playbackRepository.setVolumeScale(1.0);
+    _sleepTimerMode = SleepTimerMode.duration;
+    _sleepTimerSongs = 0;
+    _sleepTimerFinishSong = finishCurrentSong;
+    _sleepTimerWaitingForEnd = false;
     _sleepTimerEndsAt = DateTime.now().add(duration);
-    _sleepTimer = Timer(duration, () {
-      _sleepFadeTimer?.cancel();
-      _isPlaying = false;
-      _stopPositionTimer();
-      _saveResumePosition(forceSave: true);
-      _playbackRepository.pause();
-      _playbackRepository.setVolumeScale(1.0);
-      _sleepTimerEndsAt = null;
-      _notify();
-    });
+    _sleepTimer = Timer(duration, _onSleepTimerExpired);
     if (duration > LumioAppState._sleepFadeDuration) {
       _sleepFadeTimer =
           Timer(duration - LumioAppState._sleepFadeDuration, _startSleepFade);
@@ -456,15 +459,74 @@ extension PlaybackState on LumioAppState {
     _notify();
   }
 
-  void cancelSleepTimer() {
+  /// 歌曲维度定时：听完 [count] 首后暂停，当前这首算第一首。
+  void setSleepTimerBySongs(int count) {
+    _cancelSleepTimers();
+    _playbackRepository.setVolumeScale(1.0);
+    _sleepTimerMode = SleepTimerMode.songs;
+    _sleepTimerSongs = count.clamp(1, sleepTimerMaxSongs);
+    _sleepTimerFinishSong = false;
+    _sleepTimerWaitingForEnd = false;
+    _sleepTimerEndsAt = null;
+    _saveState();
+    _notify();
+  }
+
+  void _onSleepTimerExpired() {
+    if (_sleepTimerFinishSong && _isPlaying) {
+      // 已经到点但还在播：等这一首放完再停，不把歌切在半途。
+      _sleepTimerWaitingForEnd = true;
+      _notify();
+      return;
+    }
+    _stopForSleepTimer();
+  }
+
+  /// 定时真正生效：淡出后暂停并清空状态。
+  void _stopForSleepTimer() {
+    _cancelSleepTimers();
+    _isPlaying = false;
+    _stopPositionTimer();
+    _saveResumePosition(forceSave: true);
+    _playbackRepository.pause();
+    _playbackRepository.setVolumeScale(1.0);
+    _saveState();
+    _notify();
+  }
+
+  void _cancelSleepTimers() {
     _sleepTimer?.cancel();
     _sleepFadeTimer?.cancel();
     _sleepTimer = null;
     _sleepFadeTimer = null;
     _sleepTimerEndsAt = null;
+    _sleepTimerMode = null;
+    _sleepTimerSongs = 0;
+    _sleepTimerFinishSong = false;
+    _sleepTimerWaitingForEnd = false;
+  }
+
+  void cancelSleepTimer() {
+    _cancelSleepTimers();
     _playbackRepository.setVolumeScale(1.0);
     _saveState();
     _notify();
+  }
+
+  /// 一首歌放完时调用；返回 true 表示定时器接管了这一轮，不要再自动续播。
+  bool _sleepTimerHandledCompletion() {
+    if (_sleepTimerWaitingForEnd) {
+      _stopForSleepTimer();
+      return true;
+    }
+    if (_sleepTimerMode != SleepTimerMode.songs) return false;
+    if (_sleepTimerSongs <= 1) {
+      _stopForSleepTimer();
+      return true;
+    }
+    _sleepTimerSongs--;
+    _notify();
+    return false;
   }
 
   void _startSleepFade() {
@@ -738,6 +800,7 @@ extension PlaybackState on LumioAppState {
   }
 
   void _handlePlaybackCompleted() {
+    if (_sleepTimerHandledCompletion()) return;
     final current = _currentItem;
     if (current == null) {
       _isPlaying = false;

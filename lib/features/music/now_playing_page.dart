@@ -23,6 +23,7 @@ import '../../shared/widgets/scroll_art.dart';
 import '../subtitle_workbench/subtitle_workbench_page.dart';
 import 'lyric_authoring_page.dart';
 import 'lyric_calibration_dialog.dart';
+import 'sleep_timer_sheet.dart';
 
 enum _LyricsSource { local, online }
 
@@ -1487,6 +1488,12 @@ class _ToolRow extends StatelessWidget {
             onPressed: () => _findMvFor(context, state, item),
             icon: Icon(Icons.movie_outlined, color: mediaColor),
           ),
+        if (state.sleepTimerActive)
+          IconButton(
+            tooltip: '定时关闭：${state.sleepTimerLabel}',
+            onPressed: () => showSleepTimerSheet(context, state),
+            icon: Icon(Icons.bedtime_rounded, color: mediaColor),
+          ),
         if (isVideo && item.mvForAudioId != null)
           IconButton(
             tooltip: '回到歌曲',
@@ -1562,6 +1569,15 @@ void _showMoreActions(BuildContext context, LumioAppState state) {
                           LyricAuthoringPage(state: state, item: item)));
                 },
               ),
+            ListTile(
+              leading: const Icon(Icons.bedtime_outlined),
+              title: const Text('定时关闭'),
+              subtitle: Text(state.sleepTimerLabel),
+              onTap: () {
+                Navigator.of(context).pop();
+                showSleepTimerSheet(pageContext, state);
+              },
+            ),
             if (state.currentItem?.kind == MediaKind.audio) ...[
               ListTile(
                 leading: const Icon(Icons.image_outlined),

@@ -36,6 +36,7 @@ import '../core/models/lumio_settings.dart';
 import '../core/models/media_item.dart';
 import '../core/models/playlist.dart';
 import '../core/playback/playback_interruption_controller.dart';
+import '../core/playback/sleep_timer.dart';
 import '../core/playback/weighted_shuffle.dart';
 import '../core/subtitles/subtitle_project.dart';
 import '../platform/app_storage/app_storage_repository.dart';
@@ -232,6 +233,10 @@ class LumioAppState extends ChangeNotifier {
   final Set<String> _onlineEnhancementRequests = <String>{};
   int _coverRevision = 0;
   bool _mvDownloading = false;
+  SleepTimerMode? _sleepTimerMode;
+  int _sleepTimerSongs = 0;
+  bool _sleepTimerFinishSong = false;
+  bool _sleepTimerWaitingForEnd = false;
   Future<void> _pendingArtwork = Future.value();
   String? _coverStatus;
   static const Duration _resumeEndThreshold = Duration(seconds: 5);
@@ -366,16 +371,30 @@ class LumioAppState extends ChangeNotifier {
   int get hiddenMediaCount => _hiddenMediaIds.length;
   String get backupStatusMessage => _backupStatusMessage;
   double get playbackSpeed => _playbackSpeed;
+
+  /// 定时关闭当前是否开启。
+  bool get sleepTimerActive => _sleepTimerMode != null;
+
+  /// 定时关闭的说明文案，供设置页与播放页展示。
   String get sleepTimerLabel {
-    final endsAt = _sleepTimerEndsAt;
-    if (endsAt == null) {
-      return '未开启';
+    switch (_sleepTimerMode) {
+      case SleepTimerMode.songs:
+        return _sleepTimerSongs > 0 ? '还剩 $_sleepTimerSongs 首后停止' : '未开启';
+      case SleepTimerMode.duration:
+        if (_sleepTimerWaitingForEnd) return '本首结束后停止';
+        final endsAt = _sleepTimerEndsAt;
+        if (endsAt == null) return '未开启';
+        final remaining = endsAt.difference(DateTime.now());
+        if (remaining.isNegative) return '即将停止';
+        final suffix = _sleepTimerFinishSong ? '（听完整首）' : '';
+        final text = remaining.inMinutes >= 60
+            ? '${remaining.inHours} 小时'
+                '${remaining.inMinutes % 60 == 0 ? '' : ' ${remaining.inMinutes % 60} 分'}'
+            : sleepTimerClock(remaining);
+        return '$text 后停止$suffix';
+      case null:
+        return '未开启';
     }
-    final remaining = endsAt.difference(DateTime.now());
-    if (remaining.isNegative) {
-      return '即将停止';
-    }
-    return '${remaining.inMinutes + 1} 分钟后停止';
   }
 
   String get abLoopLabel {
