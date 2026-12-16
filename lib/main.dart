@@ -514,11 +514,6 @@ class _MediaShelf extends StatelessWidget {
                       selected: state.section == destination.section,
                       onTap: () => state.selectSection(destination.section),
                     ),
-                  if (state.platformCapabilities.supportsSubtitleEditing)
-                    ListTile(
-                        leading: const Icon(Icons.subtitles_outlined),
-                        title: const Text('字幕工作台'),
-                        onTap: () => openSubtitleWorkbench(context, state)),
                   if (scroll)
                     Expanded(
                         child: Align(

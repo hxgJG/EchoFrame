@@ -5,6 +5,7 @@ import '../../app/theme_catalog.dart';
 import '../../shared/widgets/content_width.dart';
 import '../../shared/widgets/section_header.dart';
 import '../device_transfer/device_transfer_page.dart';
+import '../subtitle_workbench/subtitle_workbench_page.dart';
 import 'ai_settings_page.dart';
 import 'app_update_page.dart';
 import 'settings_detail_page.dart';
@@ -91,6 +92,14 @@ class SettingsPage extends StatelessWidget {
                                     MaterialPageRoute<void>(
                                         builder: (_) =>
                                             DeviceTransferPage(state: state)))),
+                          if (state
+                              .platformCapabilities.supportsSubtitleEditing)
+                            _entry(
+                                title: '字幕工作台',
+                                subtitle: '给视频做字幕，或导出带字幕的视频',
+                                icon: Icons.subtitles_outlined,
+                                onTap: () =>
+                                    openSubtitleWorkbench(context, state)),
                         ]),
                       ),
                       const SectionHeader(title: '应用'),
