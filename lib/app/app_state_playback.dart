@@ -15,6 +15,17 @@ extension PlaybackState on LumioAppState {
     _play(item, useExplicitQueue: true, manual: true);
   }
 
+  /// 边下边播：用远程地址直接起播，文件同时下载。
+  ///
+  /// 条目只存在于内存（[releaseTransient] 释放），下载完成后再换成入库条目。
+  void playStreaming(MediaItem item, {Duration startPosition = Duration.zero}) {
+    _transientMedia[item.id] = item;
+    _mediaByIdCache = null;
+    _queueIds = <String>[item.id];
+    _play(item,
+        startPosition: startPosition, useExplicitQueue: true, manual: true);
+  }
+
   /// 清理不再使用的试听条目与文件。
   void releaseTransient(String mediaId) {
     final item = _transientMedia.remove(mediaId);
@@ -975,6 +986,8 @@ extension PlaybackState on LumioAppState {
 
   List<MediaItem> _nativePlaybackQueue(
       MediaItem current, bool prioritizeQueue) {
+    // 流式条目只能单独播放：远程地址进不了原生队列（队列按文件路径构造）。
+    if (current.streaming) return <MediaItem>[current];
     if (prioritizeQueue) {
       // Media3 handles contiguous items of this kind. Dart starts the next
       // timeline when the queue switches between audio and video.

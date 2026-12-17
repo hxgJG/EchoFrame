@@ -19,6 +19,8 @@ export 'src/online_song_downloader.dart'
     show DownloadCancelled, OnlineSongDownloader;
 export 'src/qq_mv_catalog.dart' show QqMv, QqMvCatalog, QqMvPlay;
 export 'src/quark_access.dart' show QuarkDownload;
+export 'src/resumable_download.dart'
+    show DownloadAborted, DownloadProgress, ResumableDownloader;
 
 part 'src/music_search_page.dart';
 part 'src/online_music_results.dart';

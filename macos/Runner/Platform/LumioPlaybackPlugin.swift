@@ -144,10 +144,32 @@ final class LumioPlaybackPlugin: NSObject, FlutterPlugin {
       result(invalidArguments("播放路径无效。"))
       return
     }
-    activeAccessRoot?.stopAccessingSecurityScopedResource()
-    activeAccessRoot = bookmarkStore.startAccess(forFilePath: path)
-
-    let item = AVPlayerItem(url: URL(fileURLWithPath: path))
+    // 边下边播：http(s) 地址直接交给 AVPlayer 流式播放，不涉及安全作用域书签。
+    let remoteURL = (path.hasPrefix("http://") || path.hasPrefix("https://"))
+      ? URL(string: path) : nil
+    if remoteURL == nil {
+      activeAccessRoot?.stopAccessingSecurityScopedResource()
+      activeAccessRoot = bookmarkStore.startAccess(forFilePath: path)
+    }
+    let item: AVPlayerItem
+    if let remoteURL {
+      // 国内 MV CDN 普遍校验 Referer，按域名补上，避免边下边播直接 403。
+      let host = remoteURL.host ?? ""
+      var headers: [String: String] = [:]
+      if host.contains("163.com") || host.contains("126.net") {
+        headers["Referer"] = "https://music.163.com/"
+      } else if host.contains("qq.com") {
+        headers["Referer"] = "https://y.qq.com/"
+      } else if host.contains("kugou") {
+        headers["Referer"] = "https://www.kugou.com/"
+      }
+      let asset = headers.isEmpty
+        ? AVURLAsset(url: remoteURL)
+        : AVURLAsset(url: remoteURL, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+      item = AVPlayerItem(asset: asset)
+    } else {
+      item = AVPlayerItem(url: URL(fileURLWithPath: path))
+    }
     spectrum.reset()
     observe(item: item)
     let kind = values["kind"] as? String ?? "audio"

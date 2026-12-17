@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import 'resumable_download.dart';
+
 class QuarkDownload {
   const QuarkDownload(this.file, this.extension, this.duration);
 
@@ -18,6 +20,66 @@ class QuarkAccessService {
 
   bool get isAvailable =>
       Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
+
+  /// 带 Range 的断点续传/边下边播由 Dart 自己做时，先只要签名直链。
+  Future<Uri?> resolveDirectUrl(Uri url) async {
+    if (!isAvailable) return null;
+    final asset =
+        url.host == 'pan.quark.cn' ? 'quark_download' : 'song_download';
+    final script = await rootBundle.loadString(
+      'packages/music_downloader/assets/$asset.js',
+    );
+    final values = await _channel.invokeMapMethod<String, Object?>('download', {
+      'url': url.toString(),
+      'script': script,
+      'directUrl': true,
+    });
+    final raw = values?['url'] as String?;
+    if (raw == null || raw.isEmpty) return null;
+    final parsed = Uri.tryParse(raw);
+    if (parsed == null || parsed.scheme != 'https') return null;
+    return parsed;
+  }
+
+  /// 带断点续传的下载：先取签名直链，再用 Range 自己下。
+  ///
+  /// [dir] 是稳定的缓存目录，[key] 决定 `.part` 的名字，重试时能接着下；
+  /// 拿不到直链或服务器不支持 Range 时返回 null，由调用方回退到原生下载。
+  Future<QuarkDownload?> downloadResumable(
+    Uri url, {
+    required Directory dir,
+    required String key,
+    void Function(int received, int? total)? onProgress,
+  }) async {
+    final direct = await resolveDirectUrl(url);
+    if (direct == null) return null;
+    await dir.create(recursive: true);
+    final target = File('${dir.path}/$key.mp3');
+    final downloader = ResumableDownloader();
+    try {
+      final file = await downloader.fetch(
+        direct,
+        target,
+        headers: const <String, String>{
+          'User-Agent':
+              'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+          'Referer': 'https://pan.quark.cn/',
+        },
+        maxBytes: 256 * 1024 * 1024,
+        onProgress: (progress) =>
+            onProgress?.call(progress.received, progress.total),
+      );
+      if (await file.length() < 128 * 1024) {
+        await file.delete();
+        return null;
+      }
+      return QuarkDownload(file, 'mp3', Duration.zero);
+    } on Object {
+      return null;
+    } finally {
+      downloader.close();
+    }
+  }
 
   Future<QuarkDownload?> download(Uri url,
       {bool allowLowQuality = false}) async {

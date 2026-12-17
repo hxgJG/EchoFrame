@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:http/http.dart' as http;
 
+import 'resumable_download.dart';
+
 /// 酷狗 MV 条目。
 class KugouMv {
   const KugouMv({
@@ -193,49 +195,41 @@ class KugouMvCatalog {
     return data.cast<String, Object?>();
   }
 
-  Future<File> download(String url, {String? backup}) async {
+  Future<File> download(
+    String url, {
+    String? backup,
+    Directory? directory,
+    String? key,
+    void Function(int received, int? total)? onProgress,
+  }) async {
+    final dir =
+        directory ?? await Directory.systemTemp.createTemp('lumio-kugou-mv-');
+    final name = key ?? 'kugou-${DateTime.now().microsecondsSinceEpoch}';
     try {
-      return await _downloadOnce(url);
+      return await _downloadOnce(url, dir, name, onProgress);
     } on Object {
       if (backup == null || backup.isEmpty || backup == url) rethrow;
-      return _downloadOnce(backup);
+      return _downloadOnce(backup, dir, '$name-backup', onProgress);
     }
   }
 
-  Future<File> _downloadOnce(String url) async {
-    final request = http.Request('GET', Uri.parse(url))
-      ..headers['User-Agent'] = _userAgent
-      ..headers['Referer'] = 'https://www.kugou.com/';
-    final response =
-        await _client.send(request).timeout(const Duration(seconds: 60));
-    if (response.statusCode != HttpStatus.ok &&
-        response.statusCode != HttpStatus.partialContent) {
-      throw FormatException('酷狗 MV 下载失败（${response.statusCode}）。');
-    }
-    final type = response.headers[HttpHeaders.contentTypeHeader] ?? '';
-    if (type.isNotEmpty && !type.startsWith('video/')) {
-      throw const FormatException('酷狗 MV 地址返回的不是视频。');
-    }
-    final directory = await Directory.systemTemp.createTemp('lumio-kugou-mv-');
-    final file = File('${directory.path}/mv.mp4');
-    final sink = file.openWrite();
-    var total = 0;
-    try {
-      await for (final chunk in response.stream) {
-        total += chunk.length;
-        if (total > _maxBytes) {
-          throw const FormatException('MV 超过 512 MiB，已停止下载。');
-        }
-        sink.add(chunk);
-      }
-    } finally {
-      await sink.close();
-    }
-    if (total < 1024 * 1024) {
-      await file.delete();
-      throw const FormatException('MV 文件过小，可能不是有效视频。');
-    }
-    return file;
+  Future<File> _downloadOnce(
+    String url,
+    Directory dir,
+    String key,
+    void Function(int received, int? total)? onProgress,
+  ) {
+    return downloadVideoFile(
+      url,
+      dir: dir,
+      key: key,
+      headers: const <String, String>{
+        HttpHeaders.userAgentHeader: _userAgent,
+        HttpHeaders.refererHeader: 'https://www.kugou.com/',
+      },
+      onProgress: onProgress,
+      maxBytes: _maxBytes,
+    );
   }
 
   Future<Object?> _getJson(String url) async {

@@ -127,6 +127,7 @@ class MediaItem {
     this.sourceId,
     this.relativePath,
     this.gequbaoId,
+    this.streaming = false,
     this.mvVideoId,
     this.mvForAudioId,
     this.availability = 'available',
@@ -188,6 +189,7 @@ class MediaItem {
       fileSizeLabel: _nullableString(json['fileSizeLabel']),
       formatLabel: _nullableString(json['formatLabel']),
       artworkPath: _nullableString(json['artworkPath']),
+      streaming: json['streaming'] == true,
       mvVideoId: _nullableString(json['mvVideoId']),
       mvForAudioId: _nullableString(json['mvForAudioId']),
       sourceId: _nullableString(json['sourceId']),
@@ -229,6 +231,9 @@ class MediaItem {
   final String? sourceId;
   final String? relativePath;
   final String? gequbaoId;
+
+  /// 这个条目通过远程地址直接播放（边下边播），不入音乐库。
+  final bool streaming;
 
   /// 这首歌已下载的 MV 对应的视频媒体 id（歌曲指向视频）。
   final String? mvVideoId;
@@ -285,6 +290,7 @@ class MediaItem {
     String? sourceId,
     String? relativePath,
     String? gequbaoId,
+    bool? streaming,
     String? mvVideoId,
     String? mvForAudioId,
     String? availability,
@@ -327,6 +333,7 @@ class MediaItem {
       sourceId: sourceId ?? this.sourceId,
       relativePath: relativePath ?? this.relativePath,
       gequbaoId: gequbaoId ?? this.gequbaoId,
+      streaming: streaming ?? this.streaming,
       mvVideoId: mvVideoId ?? this.mvVideoId,
       mvForAudioId: mvForAudioId ?? this.mvForAudioId,
       availability: availability ?? this.availability,
@@ -362,6 +369,7 @@ class MediaItem {
       'fileSizeLabel': fileSizeLabel,
       'formatLabel': formatLabel,
       'artworkPath': artworkPath,
+      if (streaming) 'streaming': true,
       if (mvVideoId != null) 'mvVideoId': mvVideoId,
       if (mvForAudioId != null) 'mvForAudioId': mvForAudioId,
       'sourceId': sourceId,

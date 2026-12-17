@@ -19,6 +19,7 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
   private var webView: WKWebView?
   private var songPage: URL?
   private var result: FlutterResult?
+  private var directUrlOnly = false
   private var downloadHandler: AnyObject?
   private var probe: Timer?
   private var deadline: TimeInterval = 0
@@ -54,6 +55,7 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
           reply(FlutterError(code: "invalidRequest", message: "下载请求无效。", details: nil))
           return
         }
+        directUrlOnly = arguments["directUrl"] as? Bool ?? false
         start(url, script: script, reply: reply)
       }
   }
@@ -220,6 +222,11 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
           DownloadedAudio.trustedFile(url), !signedDownloadStarted else { return }
     signedDownloadStarted = true
     waitFor(25)
+    // Dart 侧要自己做带 Range 的下载（断点续传/边下边播），把签名地址直接交回去。
+    if directUrlOnly {
+      finish(["url": url.absoluteString])
+      return
+    }
     guard #available(iOS 14.5, macOS 11.3, *) else { return }
     web.startDownload(using: URLRequest(url: url)) { [weak self, weak web] download in
       guard let self, let web else { download.cancel { _ in }; return }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -37,6 +38,9 @@ class OnlineSongDownloader {
     bool allowLowQuality = false,
     Duration? expectedDuration,
     void Function(String message)? onStatus,
+    Directory? resumeDir,
+    String? resumeKey,
+    void Function(int received, int? total)? onProgress,
   }) async {
     final attempts = <DownloadAttempt>[];
     final song = await _findGequbao(title, artist);
@@ -44,8 +48,19 @@ class OnlineSongDownloader {
       for (var round = 1; round <= 2; round++) {
         try {
           final entry = await _gequbao.downloadEntryFor(song);
-          final download = await const QuarkAccessService()
-              .download(entry, allowLowQuality: allowLowQuality);
+          const service = QuarkAccessService();
+          QuarkDownload? download;
+          if (resumeDir != null && resumeKey != null) {
+            // 先试带 Range 的自下载：中断可续传；拿不到直链再交给原生下载。
+            download = await service.downloadResumable(
+              entry,
+              dir: resumeDir,
+              key: resumeKey,
+              onProgress: onProgress,
+            );
+          }
+          download ??=
+              await service.download(entry, allowLowQuality: allowLowQuality);
           if (download == null) throw const DownloadCancelled();
           _checkDuration(download, expectedDuration);
           return download;

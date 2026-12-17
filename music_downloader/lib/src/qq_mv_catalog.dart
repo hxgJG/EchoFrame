@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+import 'resumable_download.dart';
+
 /// QQ 音乐 MV 条目。
 class QqMv {
   const QqMv({
@@ -64,7 +66,6 @@ class QqMvCatalog {
   static const _musicu = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
   static const _getinfo = 'https://vv.video.qq.com/getinfo';
   static const _heights = {'fhd': 1080, 'shd': 720, 'hd': 480, 'sd': 270};
-  static const _maxBytes = 1 << 30;
 
   final http.Client _client;
 
@@ -211,40 +212,24 @@ class QqMvCatalog {
     }
   }
 
-  Future<File> download(String url) async {
-    final request = http.Request('GET', Uri.parse(url))
-      ..headers[HttpHeaders.userAgentHeader] = _userAgent
-      ..headers[HttpHeaders.refererHeader] = 'https://y.qq.com/';
-    final response =
-        await _client.send(request).timeout(const Duration(seconds: 60));
-    if (response.statusCode != HttpStatus.ok &&
-        response.statusCode != HttpStatus.partialContent) {
-      throw FormatException('MV 下载失败（${response.statusCode}）。');
-    }
-    final type = response.headers[HttpHeaders.contentTypeHeader] ?? '';
-    if (type.isNotEmpty && !type.startsWith('video/')) {
-      throw const FormatException('MV 地址返回的不是视频。');
-    }
-    final directory = await Directory.systemTemp.createTemp('lumio-qqmv-');
-    final file = File('${directory.path}/mv.mp4');
-    final sink = file.openWrite();
-    var total = 0;
-    try {
-      await for (final chunk in response.stream) {
-        total += chunk.length;
-        if (total > _maxBytes) {
-          throw const FormatException('MV 超过 1 GiB，已停止下载。');
-        }
-        sink.add(chunk);
-      }
-    } finally {
-      await sink.close();
-    }
-    if (total < 1024 * 1024) {
-      await file.delete();
-      throw const FormatException('MV 文件过小，可能不是有效视频。');
-    }
-    return file;
+  Future<File> download(
+    String url, {
+    Directory? directory,
+    String? key,
+    void Function(int received, int? total)? onProgress,
+  }) async {
+    final dir =
+        directory ?? await Directory.systemTemp.createTemp('lumio-qqmv-');
+    return downloadVideoFile(
+      url,
+      dir: dir,
+      key: key ?? 'qq-${DateTime.now().microsecondsSinceEpoch}',
+      headers: const <String, String>{
+        HttpHeaders.userAgentHeader: _userAgent,
+        HttpHeaders.refererHeader: 'https://y.qq.com/',
+      },
+      onProgress: onProgress,
+    );
   }
 
   void close() => _client.close();

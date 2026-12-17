@@ -42,8 +42,40 @@ extension OnlineDownloadState on LumioAppState {
       if (chosen.previewOnly) {
         return '《${song.title}》的 MV 只有试看片段，未下载。';
       }
+      // 边下边播：先把远程地址交给播放器起播，下载在后台继续。
+      final streamId = 'mv-stream-${_shortHash(song.id)}';
+      final streamItem = MediaItem(
+        id: streamId,
+        kind: MediaKind.video,
+        title: chosen.name,
+        artist: chosen.artist,
+        album: '',
+        duration:
+            chosen.duration > Duration.zero ? chosen.duration : song.duration,
+        path: chosen.url,
+        folder: 'MV',
+        addedAt: DateTime.now(),
+        accentColor: const Color(0xff276d60),
+        resolution: chosen.label,
+        streaming: true,
+        mvForAudioId: song.id,
+      );
+      playStreaming(streamItem);
+      final downloadDir = Directory(
+          '${(await getApplicationSupportDirectory()).path}/downloads/mv');
+      await downloadDir.create(recursive: true);
+      final downloadKey = 'mv-${_shortHash(song.id)}';
+      var lastPercent = -1;
       onStatus?.call('正在下载 ${chosen.label} 视频');
-      final file = await _fetchMvFile(chosen, qq, netease, kugou);
+      final file = await _fetchMvFile(chosen, qq, netease, kugou,
+          dir: downloadDir, key: downloadKey, onProgress: (received, total) {
+        if (total == null || total <= 0) return;
+        final percent = (received * 100 ~/ total).clamp(0, 100);
+        if (percent != lastPercent) {
+          lastPercent = percent;
+          onStatus?.call('正在下载 ${chosen.label} 视频 $percent%');
+        }
+      });
       try {
         final video = await importOnlineAudio(
           source: file,
@@ -66,14 +98,20 @@ extension OnlineDownloadState on LumioAppState {
           _saveState(partitions: const {AppStoragePartition.library});
           _notify();
         }
+        // 正在看的就是这条流，切到本地文件后接着播。
+        if (_currentItem?.id == streamId) {
+          final position = _position;
+          play(video, startPosition: position);
+          releaseTransient(streamId);
+        }
         final qualityNote = chosen.height < 720 ? '，未找到 720p 以上版本' : '';
         return '已下载《${chosen.name}》MV（${chosen.label}$qualityNote，来源${chosen.source}），'
             '并关联到《${song.title}》。';
       } finally {
         try {
-          await file.parent.delete(recursive: true);
+          await file.delete();
         } on FileSystemException {
-          // 临时目录可能已被系统清理。
+          // 缓存目录可能已被系统清理。
         }
       }
     } on FormatException catch (error) {
@@ -138,8 +176,21 @@ extension OnlineDownloadState on LumioAppState {
       if (best.height <= current) {
         return '《${song.title}》的 MV 已经是能找到的最高清晰度（${current}p）。';
       }
+      final downloadDir = Directory(
+          '${(await getApplicationSupportDirectory()).path}/downloads/mv');
+      await downloadDir.create(recursive: true);
+      var lastPercent = -1;
       onStatus?.call('正在下载 ${best.label} 视频');
-      final file = await _fetchMvFile(best, qq, netease, kugou);
+      final file = await _fetchMvFile(best, qq, netease, kugou,
+          dir: downloadDir,
+          key: 'mv-${_shortHash(song.id)}', onProgress: (received, total) {
+        if (total == null || total <= 0) return;
+        final percent = (received * 100 ~/ total).clamp(0, 100);
+        if (percent != lastPercent) {
+          lastPercent = percent;
+          onStatus?.call('正在下载 ${best.label} 视频 $percent%');
+        }
+      });
       final oldPath = linked.path;
       final oldId = linked.id;
       try {
@@ -244,13 +295,38 @@ extension OnlineDownloadState on LumioAppState {
     return choices;
   }
 
-  Future<File> _fetchMvFile(_MvChoice choice, QqMvCatalog qq,
-      NeteaseMvCatalog netease, KugouMvCatalog kugou) {
+  Future<File> _fetchMvFile(
+    _MvChoice choice,
+    QqMvCatalog qq,
+    NeteaseMvCatalog netease,
+    KugouMvCatalog kugou, {
+    required Directory dir,
+    required String key,
+    void Function(int received, int? total)? onProgress,
+  }) {
     return switch (choice.source) {
-      'QQ 音乐' => qq.download(choice.url),
-      '酷狗音乐' => kugou.download(choice.url, backup: choice.backup),
-      _ => netease.download(choice.url, duration: Duration.zero),
+      'QQ 音乐' => qq.download(choice.url,
+          directory: dir, key: key, onProgress: onProgress),
+      '酷狗音乐' => kugou.download(choice.url,
+          backup: choice.backup,
+          directory: dir,
+          key: key,
+          onProgress: onProgress),
+      _ => netease.download(choice.url,
+          duration: Duration.zero,
+          directory: dir,
+          key: key,
+          onProgress: onProgress),
     };
+  }
+
+  /// 给下载缓存用的短标识，重试时能找到同一份「.part」。
+  String _shortHash(String value) {
+    var hash = 0;
+    for (final unit in value.codeUnits) {
+      hash = (hash * 31 + unit) & 0x7fffffff;
+    }
+    return hash.toRadixString(16);
   }
 
   String _normName(String value) =>
@@ -302,12 +378,27 @@ extension OnlineDownloadState on LumioAppState {
   }) async {
     final downloader = OnlineSongDownloader(advisor: downloadAdvisor);
     try {
+      final resumeDir = Directory(
+          '${(await getApplicationSupportDirectory()).path}/downloads/songs');
+      await resumeDir.create(recursive: true);
+      var lastPercent = -1;
       final download = await downloader.download(
         title,
         artist,
         expectedDuration: expectedDuration,
         onStatus: onStatus,
-      );
+        resumeDir: resumeDir,
+        resumeKey: 'song-${_shortHash('$title|$artist')}',
+        onProgress: (received, total) {
+          if (total == null || total <= 0) return;
+          final percent = (received * 100 ~/ total).clamp(0, 100);
+          if (percent == lastPercent) return;
+          lastPercent = percent;
+          onStatus?.call('正在下载 $percent%');
+        },
+      ).timeout(const Duration(minutes: 2), onTimeout: () {
+        throw const FormatException('下载超时，已保留进度，稍后可以继续下载。');
+      });
       try {
         return await importOnlineAudio(
           source: download.file,
@@ -324,6 +415,8 @@ extension OnlineDownloadState on LumioAppState {
           // 导入后临时文件可能已被系统清理。
         }
       }
+    } on FormatException {
+      rethrow;
     } finally {
       downloader.close();
     }

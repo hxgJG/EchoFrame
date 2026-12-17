@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+import 'resumable_download.dart';
+
 /// 网易云 MV 条目。
 class NeteaseMv {
   const NeteaseMv({
@@ -110,41 +112,51 @@ class NeteaseMvCatalog {
     return null;
   }
 
-  /// 下载 MV 到临时目录；超过大小上限或不是视频时抛出 FormatException。
-  Future<File> download(String url, {required Duration duration}) async {
-    final request = http.Request('GET', Uri.parse(url))
-      ..headers['User-Agent'] = _userAgent
-      ..headers['Referer'] = 'https://music.163.com/';
-    final response =
-        await _client.send(request).timeout(const Duration(seconds: 60));
-    if (response.statusCode != HttpStatus.ok &&
-        response.statusCode != HttpStatus.partialContent) {
-      throw FormatException('MV 下载失败（${response.statusCode}）。');
-    }
-    final type = response.headers[HttpHeaders.contentTypeHeader] ?? '';
-    if (type.isNotEmpty && !type.startsWith('video/')) {
+  /// 下载 MV 到 [directory]（默认临时目录）。
+  ///
+  /// 中断后保留 `.part`，再次调用同一个 [key] 会从断点继续；
+  /// [onProgress] 用于界面显示进度。
+  Future<File> download(
+    String url, {
+    required Duration duration,
+    Directory? directory,
+    String? key,
+    void Function(int received, int? total)? onProgress,
+  }) async {
+    final dir = directory ?? await Directory.systemTemp.createTemp('lumio-mv-');
+    final name = '${key ?? DateTime.now().microsecondsSinceEpoch}.mp4';
+    final target = File('${dir.path}/$name');
+    final downloader = ResumableDownloader(client: _client);
+    final file = await downloader.fetch(
+      Uri.parse(url),
+      target,
+      headers: const <String, String>{
+        HttpHeaders.userAgentHeader: _userAgent,
+        HttpHeaders.refererHeader: 'https://music.163.com/',
+      },
+      maxBytes: _maxBytes,
+      onProgress: (progress) =>
+          onProgress?.call(progress.received, progress.total),
+    );
+    if (!await _looksLikeVideo(file)) {
+      await file.delete();
       throw const FormatException('MV 地址返回的不是视频。');
     }
-    final directory = await Directory.systemTemp.createTemp('lumio-mv-');
-    final file = File('${directory.path}/mv.mp4');
-    final sink = file.openWrite();
-    var total = 0;
-    try {
-      await for (final chunk in response.stream) {
-        total += chunk.length;
-        if (total > _maxBytes) {
-          throw const FormatException('MV 超过 512 MiB，已停止下载。');
-        }
-        sink.add(chunk);
-      }
-    } finally {
-      await sink.close();
-    }
-    if (total < 1024 * 1024) {
-      await file.delete();
-      throw const FormatException('MV 文件过小，可能不是有效视频。');
-    }
     return file;
+  }
+
+  /// 粗略校验：MP4 的 ftyp box 出现在前 16 字节内。
+  Future<bool> _looksLikeVideo(File file) async {
+    final length = await file.length();
+    if (length < 1024) return false;
+    final handle = await file.open();
+    try {
+      final head = await handle.read(16);
+      final text = String.fromCharCodes(head);
+      return text.contains('ftyp');
+    } finally {
+      await handle.close();
+    }
   }
 
   void close() => _client.close();
