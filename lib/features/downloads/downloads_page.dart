@@ -4,7 +4,7 @@ import '../../app/app_state.dart';
 import '../../core/models/download_task.dart';
 import '../../core/models/media_item.dart';
 
-/// 下载中心：查看进行中/已完成/失败的下载，支持重试与清理。
+/// 下载中心：查看进行中/已完成/已中断的下载，支持继续、取消与清理。
 class DownloadsPage extends StatelessWidget {
   const DownloadsPage({required this.state, super.key});
 
@@ -69,7 +69,10 @@ class _TaskTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final running = task.status == DownloadStatus.running;
-    final failed = task.status == DownloadStatus.failed;
+    final done = task.status == DownloadStatus.done;
+    final resumable = task.status == DownloadStatus.failed ||
+        task.status == DownloadStatus.interrupted ||
+        task.status == DownloadStatus.cancelled;
     final icon = task.kind == MediaKind.video
         ? Icons.movie_outlined
         : Icons.music_note_outlined;
@@ -82,11 +85,7 @@ class _TaskTile extends StatelessWidget {
         children: <Widget>[
           const SizedBox(height: 4),
           Text(
-            running
-                ? '${task.message ?? '下载中'} · ${task.sizeLabel}'
-                : failed
-                    ? (task.message ?? '下载失败')
-                    : (task.message ?? '已完成'),
+            _statusText(),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall,
@@ -101,19 +100,52 @@ class _TaskTile extends StatelessWidget {
         ],
       ),
       isThreeLine: running,
-      trailing: failed
-          ? TextButton(
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (running)
+            TextButton(
+              onPressed: () => state.cancelDownload(task.id),
+              child: const Text('取消'),
+            ),
+          if (resumable)
+            TextButton(
               onPressed: () async {
                 final message = await state.retryDownload(task.id);
                 if (!context.mounted) return;
                 ScaffoldMessenger.of(context)
                     .showSnackBar(SnackBar(content: Text(message)));
               },
-              child: const Text('重试'),
-            )
-          : task.status == DownloadStatus.done
-              ? const Icon(Icons.check_circle_outline)
-              : null,
+              child:
+                  Text(task.status == DownloadStatus.interrupted ? '继续' : '重试'),
+            ),
+          if (done) const Icon(Icons.check_circle_outline),
+          if (done && task.resultMediaId != null)
+            IconButton(
+              tooltip: '播放',
+              onPressed: () {
+                final item = state.mediaForId(task.resultMediaId!);
+                if (item != null) state.play(item);
+              },
+              icon: const Icon(Icons.play_arrow_rounded),
+            ),
+        ],
+      ),
     );
+  }
+
+  String _statusText() {
+    switch (task.status) {
+      case DownloadStatus.running:
+        return '${task.message ?? '下载中'} · ${task.sizeLabel}';
+      case DownloadStatus.done:
+        return task.message ?? '已完成';
+      case DownloadStatus.interrupted:
+        return task.message?.isNotEmpty == true ? task.message! : '上次没有下完';
+      case DownloadStatus.cancelled:
+        return '已取消 · ${task.sizeLabel}';
+      case DownloadStatus.failed:
+        return task.message ?? '下载失败';
+    }
   }
 }

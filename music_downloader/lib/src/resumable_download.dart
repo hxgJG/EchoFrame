@@ -221,6 +221,7 @@ Future<File> downloadVideoFile(
   required String key,
   Map<String, String> headers = const <String, String>{},
   void Function(int received, int? total)? onProgress,
+  bool Function()? isCancelled,
   int maxBytes = 1024 * 1024 * 1024,
 }) async {
   final downloader = ResumableDownloader();
@@ -230,6 +231,7 @@ Future<File> downloadVideoFile(
       File('${dir.path}/$key.mp4'),
       headers: headers,
       maxBytes: maxBytes,
+      isCancelled: isCancelled,
       onProgress: (progress) =>
           onProgress?.call(progress.received, progress.total),
     );

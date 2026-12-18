@@ -2,12 +2,45 @@ part of 'app_state.dart';
 
 /// 下载中心：维护进行中/已完成/失败的下载任务。
 extension DownloadTasksState on LumioAppState {
+  static const _downloadTaskStore = DownloadTaskStore();
+
+  /// 从磁盘恢复上次的下载任务；未完成任务标记为「已中断」。
+  Future<void> _restoreDownloadTasks() async {
+    final restored = await _downloadTaskStore.load();
+    if (restored.isEmpty || _disposed) return;
+    _downloadTasks
+      ..clear()
+      ..addAll(restored);
+    _notify();
+  }
+
+  Future<void> _persistDownloadTasks() =>
+      _downloadTaskStore.save(List<DownloadTask>.of(_downloadTasks));
+
+  /// 取消一条正在进行的下载，保留已下载的部分。
+  void cancelDownload(String taskId) {
+    final task = _downloadTasks.where((item) => item.id == taskId).firstOrNull;
+    if (task == null) return;
+    if (task.status != DownloadStatus.running) {
+      task.status = DownloadStatus.cancelled;
+      task.message = '已取消';
+      _persistDownloadTasks();
+      _notify();
+      return;
+    }
+    task.cancelRequested = true;
+    task.message = '正在取消…';
+    _notify();
+  }
+
   /// 新建或重置一条下载任务。
   DownloadTask _beginDownload({
     required String id,
     required String title,
     required MediaKind kind,
     String? mediaId,
+    String? sourceTitle,
+    String? sourceArtist,
   }) {
     final task = DownloadTask(
       id: id,
@@ -15,9 +48,12 @@ extension DownloadTasksState on LumioAppState {
       kind: kind,
       status: DownloadStatus.running,
       mediaId: mediaId,
+      sourceTitle: sourceTitle,
+      sourceArtist: sourceArtist,
     );
     _downloadTasks.removeWhere((item) => item.id == id);
     _downloadTasks.insert(0, task);
+    _persistDownloadTasks();
     _notify();
     return task;
   }
@@ -41,6 +77,17 @@ extension DownloadTasksState on LumioAppState {
     if (message != null) task.message = message;
     if (ok && task.total != null) task.received = task.total!;
     task.updatedAt = DateTime.now();
+    _persistDownloadTasks();
+    _notify();
+  }
+
+  /// 标记任务被用户取消（区别于失败）。
+  void _markCancelled(DownloadTask task) {
+    if (task.status != DownloadStatus.running) return;
+    task.status = DownloadStatus.cancelled;
+    task.message = '已取消';
+    task.updatedAt = DateTime.now();
+    _persistDownloadTasks();
     _notify();
   }
 
@@ -78,8 +125,8 @@ extension DownloadTasksState on LumioAppState {
   Future<String> _reuploadSong(DownloadTask task, MediaItem song) async {
     try {
       await downloadOnlineSong(
-        song.title,
-        song.artist,
+        task.sourceTitle ?? song.title,
+        task.sourceArtist ?? song.artist,
         onStatus: (message) => _updateDownload(task, message: message),
       );
       _finishDownload(task, ok: true, message: '已重新下载');

@@ -67,6 +67,8 @@ extension OnlineDownloadState on LumioAppState {
         title: '${song.title} 的 MV',
         kind: MediaKind.video,
         mediaId: song.id,
+        sourceTitle: song.title,
+        sourceArtist: song.artist,
       );
       final downloadDir = Directory(
           '${(await getApplicationSupportDirectory()).path}/downloads/mv');
@@ -75,15 +77,18 @@ extension OnlineDownloadState on LumioAppState {
       var lastPercent = -1;
       onStatus?.call('正在下载 ${chosen.label} 视频');
       final file = await _fetchMvFile(chosen, qq, netease, kugou,
-          dir: downloadDir, key: downloadKey, onProgress: (received, total) {
-        if (total == null || total <= 0) return;
-        final percent = (received * 100 ~/ total).clamp(0, 100);
-        _updateDownload(task, received: received, total: total);
-        if (percent != lastPercent) {
-          lastPercent = percent;
-          onStatus?.call('正在下载 ${chosen.label} 视频 $percent%');
-        }
-      });
+          dir: downloadDir,
+          key: downloadKey,
+          isCancelled: () => downloadTask?.cancelRequested ?? false,
+          onProgress: (received, total) {
+            if (total == null || total <= 0) return;
+            final percent = (received * 100 ~/ total).clamp(0, 100);
+            _updateDownload(task, received: received, total: total);
+            if (percent != lastPercent) {
+              lastPercent = percent;
+              onStatus?.call('正在下载 ${chosen.label} 视频 $percent%');
+            }
+          });
       try {
         final video = await importOnlineAudio(
           source: file,
@@ -113,6 +118,7 @@ extension OnlineDownloadState on LumioAppState {
           releaseTransient(streamId);
         }
         final qualityNote = chosen.height < 720 ? '，未找到 720p 以上版本' : '';
+        task.resultMediaId = video.id;
         _finishDownload(task, ok: true, message: '已下载 ${chosen.label}');
         return '已下载《${chosen.name}》MV（${chosen.label}$qualityNote，来源${chosen.source}），'
             '并关联到《${song.title}》。';
@@ -123,6 +129,9 @@ extension OnlineDownloadState on LumioAppState {
           // 缓存目录可能已被系统清理。
         }
       }
+    } on DownloadAborted {
+      if (downloadTask != null) _markCancelled(downloadTask);
+      return '已取消下载，已保存的进度会保留。';
     } on FormatException catch (error) {
       if (downloadTask != null) {
         _finishDownload(downloadTask, ok: false, message: error.message);
@@ -315,20 +324,26 @@ extension OnlineDownloadState on LumioAppState {
     required Directory dir,
     required String key,
     void Function(int received, int? total)? onProgress,
+    bool Function()? isCancelled,
   }) {
     return switch (choice.source) {
       'QQ 音乐' => qq.download(choice.url,
-          directory: dir, key: key, onProgress: onProgress),
+          directory: dir,
+          key: key,
+          onProgress: onProgress,
+          isCancelled: isCancelled),
       '酷狗音乐' => kugou.download(choice.url,
           backup: choice.backup,
           directory: dir,
           key: key,
-          onProgress: onProgress),
+          onProgress: onProgress,
+          isCancelled: isCancelled),
       _ => netease.download(choice.url,
           duration: Duration.zero,
           directory: dir,
           key: key,
-          onProgress: onProgress),
+          onProgress: onProgress,
+          isCancelled: isCancelled),
     };
   }
 
@@ -393,6 +408,8 @@ extension OnlineDownloadState on LumioAppState {
       id: 'song-$title-$artist',
       title: artist.isEmpty ? title : '$title - $artist',
       kind: MediaKind.audio,
+      sourceTitle: title,
+      sourceArtist: artist,
     );
     try {
       final resumeDir = Directory(
@@ -406,6 +423,7 @@ extension OnlineDownloadState on LumioAppState {
         artist,
         expectedDuration: expectedDuration,
         onStatus: onStatus,
+        isCancelled: () => task.cancelRequested,
         onDirectUrl: (direct) {
           // 拿到直链立刻起播，下载在后台继续。
           final id = 'song-stream-${_shortHash('$title|$artist')}';
@@ -447,6 +465,7 @@ extension OnlineDownloadState on LumioAppState {
           extension: download.extension,
           duration: download.duration,
         );
+        task.resultMediaId = imported.id;
         _finishDownload(task, ok: true, message: '已入库');
         // 正在听这条流时切到本地文件，避免继续占着网络。
         if (streamId != null && _currentItem?.id == streamId) {
@@ -462,6 +481,9 @@ extension OnlineDownloadState on LumioAppState {
           // 导入后临时文件可能已被系统清理。
         }
       }
+    } on DownloadAborted {
+      _markCancelled(task);
+      throw const FormatException('已取消下载，已保存的进度会保留。');
     } on FormatException catch (error) {
       _finishDownload(task, ok: false, message: error.message);
       rethrow;

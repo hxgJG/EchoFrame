@@ -12,6 +12,7 @@ import 'package:flutter/services.dart'
     show MissingPluginException, PlatformException;
 import 'package:music_downloader/music_downloader.dart'
     show
+        DownloadAborted,
         DownloadAdvisor,
         KugouMv,
         KugouMvCatalog,
@@ -50,6 +51,7 @@ import '../platform/device_transfer/platform_transfer_storage.dart';
 import '../platform/device_transfer/received_transfer_store.dart';
 import '../platform/device_transfer/shared_resource_reader.dart';
 import '../platform/device_transfer/transfer_identity.dart';
+import '../platform/downloads/download_task_store.dart';
 import '../platform/lyrics/online_lyrics_swap.dart';
 import '../platform/lyrics/script_converter.dart';
 import '../platform/media_library/artwork_loader.dart';
@@ -68,17 +70,17 @@ import '../platform/playback/playback_repository.dart';
 import '../platform/subtitle_workbench/subtitle_workbench_repository.dart';
 import 'seed_data.dart';
 
-part 'app_state_library.dart';
 part 'app_state_ai.dart';
-part 'app_state_lyrics.dart';
 part 'app_state_downloads.dart';
+part 'app_state_library.dart';
+part 'app_state_lyrics.dart';
 part 'app_state_online.dart';
-part 'app_state_updates.dart';
 part 'app_state_persistence.dart';
 part 'app_state_playback.dart';
 part 'app_state_playlists.dart';
 part 'app_state_queries.dart';
 part 'app_state_settings.dart';
+part 'app_state_updates.dart';
 part 'device_transfer_state.dart';
 part 'lyric_library_state.dart';
 part 'portable_backup_state.dart';

@@ -71,6 +71,7 @@ extension PersistenceState on LumioAppState {
       await _restoreLastScan();
       await _refreshMediaSources();
     } finally {
+      await _restoreDownloadTasks();
       _lyricLibraryReady = true;
       if (!_disposed) unawaited(refreshMissingArtwork());
       if (!_disposed) _notify();

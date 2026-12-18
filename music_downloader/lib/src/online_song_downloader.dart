@@ -42,6 +42,7 @@ class OnlineSongDownloader {
     String? resumeKey,
     void Function(int received, int? total)? onProgress,
     void Function(Uri directUrl)? onDirectUrl,
+    bool Function()? isCancelled,
   }) async {
     final attempts = <DownloadAttempt>[];
     final song = await _findGequbao(title, artist);
@@ -59,6 +60,7 @@ class OnlineSongDownloader {
               key: resumeKey,
               onProgress: onProgress,
               onDirectUrl: onDirectUrl,
+              isCancelled: isCancelled,
             );
           }
           download ??=

@@ -122,6 +122,7 @@ class NeteaseMvCatalog {
     Directory? directory,
     String? key,
     void Function(int received, int? total)? onProgress,
+    bool Function()? isCancelled,
   }) async {
     final dir = directory ?? await Directory.systemTemp.createTemp('lumio-mv-');
     final name = '${key ?? DateTime.now().microsecondsSinceEpoch}.mp4';

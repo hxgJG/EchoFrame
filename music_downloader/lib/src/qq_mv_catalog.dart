@@ -217,6 +217,7 @@ class QqMvCatalog {
     Directory? directory,
     String? key,
     void Function(int received, int? total)? onProgress,
+    bool Function()? isCancelled,
   }) async {
     final dir =
         directory ?? await Directory.systemTemp.createTemp('lumio-qqmv-');
@@ -229,6 +230,7 @@ class QqMvCatalog {
         HttpHeaders.refererHeader: 'https://y.qq.com/',
       },
       onProgress: onProgress,
+      isCancelled: isCancelled,
     );
   }
 

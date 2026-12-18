@@ -54,6 +54,7 @@ class QuarkAccessService {
     required String key,
     void Function(int received, int? total)? onProgress,
     void Function(Uri directUrl)? onDirectUrl,
+    bool Function()? isCancelled,
   }) async {
     final direct = await resolveDirectUrl(url);
     if (direct == null) return null;
@@ -72,6 +73,7 @@ class QuarkAccessService {
           'Referer': 'https://pan.quark.cn/',
         },
         maxBytes: 256 * 1024 * 1024,
+        isCancelled: isCancelled,
         onProgress: (progress) =>
             onProgress?.call(progress.received, progress.total),
       );
@@ -94,10 +96,11 @@ class QuarkAccessService {
     final script = await rootBundle.loadString(
       'packages/music_downloader/assets/$asset.js',
     );
+    // 原生下载走 WebView，异常时可能一直不回调；给一个上限避免永久挂起。
     final values = await _channel.invokeMapMethod<String, Object?>('download', {
       'url': url.toString(),
       'script': script,
-    });
+    }).timeout(const Duration(minutes: 5));
     if (values == null) return null;
     final file = File(values['path'] as String);
     // Round the native estimate to kbps so a nominal 192 kbps track passes.

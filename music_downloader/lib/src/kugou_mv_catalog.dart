@@ -201,15 +201,17 @@ class KugouMvCatalog {
     Directory? directory,
     String? key,
     void Function(int received, int? total)? onProgress,
+    bool Function()? isCancelled,
   }) async {
     final dir =
         directory ?? await Directory.systemTemp.createTemp('lumio-kugou-mv-');
     final name = key ?? 'kugou-${DateTime.now().microsecondsSinceEpoch}';
     try {
-      return await _downloadOnce(url, dir, name, onProgress);
+      return await _downloadOnce(url, dir, name, onProgress, isCancelled);
     } on Object {
       if (backup == null || backup.isEmpty || backup == url) rethrow;
-      return _downloadOnce(backup, dir, '$name-backup', onProgress);
+      return _downloadOnce(
+          backup, dir, '$name-backup', onProgress, isCancelled);
     }
   }
 
@@ -218,6 +220,7 @@ class KugouMvCatalog {
     Directory dir,
     String key,
     void Function(int received, int? total)? onProgress,
+    bool Function()? isCancelled,
   ) {
     return downloadVideoFile(
       url,
@@ -228,6 +231,7 @@ class KugouMvCatalog {
         HttpHeaders.refererHeader: 'https://www.kugou.com/',
       },
       onProgress: onProgress,
+      isCancelled: isCancelled,
       maxBytes: _maxBytes,
     );
   }

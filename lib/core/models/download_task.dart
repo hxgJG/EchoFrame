@@ -1,7 +1,7 @@
 import '../models/media_item.dart';
 
 /// 一次下载任务的状态。
-enum DownloadStatus { running, done, failed }
+enum DownloadStatus { running, done, failed, interrupted, cancelled }
 
 /// 下载中心里的一条任务：歌曲或 MV。
 ///
@@ -17,6 +17,9 @@ class DownloadTask {
     this.total,
     this.message,
     this.mediaId,
+    this.resultMediaId,
+    this.sourceTitle,
+    this.sourceArtist,
   }) : updatedAt = DateTime.now();
 
   final String id;
@@ -25,11 +28,21 @@ class DownloadTask {
   final String? mediaId;
   final String title;
   final MediaKind kind;
+
+  /// 入库后的媒体 id，用于「播放」已完成的任务。
+  String? resultMediaId;
+
+  /// 原始歌名/歌手，重试时用。
+  final String? sourceTitle;
+  final String? sourceArtist;
   DownloadStatus status;
   int received;
   int? total;
   String? message;
   DateTime updatedAt;
+
+  /// 用户点了取消；下载器每个数据块检查一次。
+  bool cancelRequested = false;
 
   double? get progress {
     final value = total;
