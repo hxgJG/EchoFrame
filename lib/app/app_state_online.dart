@@ -28,6 +28,7 @@ extension OnlineDownloadState on LumioAppState {
       return '《${song.title}》的 MV 已经在视频库里，已重新关联（${orphan.resolution ?? '已下载'}）。';
     }
     _mvDownloading = true;
+    DownloadTask? downloadTask;
     final qq = qqCatalog ?? QqMvCatalog();
     final netease = catalog ?? NeteaseMvCatalog();
     final kugou = kugouCatalog ?? KugouMvCatalog();
@@ -61,6 +62,12 @@ extension OnlineDownloadState on LumioAppState {
         mvForAudioId: song.id,
       );
       playStreaming(streamItem);
+      final task = downloadTask = _beginDownload(
+        id: 'mv-${song.id}',
+        title: '${song.title} 的 MV',
+        kind: MediaKind.video,
+        mediaId: song.id,
+      );
       final downloadDir = Directory(
           '${(await getApplicationSupportDirectory()).path}/downloads/mv');
       await downloadDir.create(recursive: true);
@@ -71,6 +78,7 @@ extension OnlineDownloadState on LumioAppState {
           dir: downloadDir, key: downloadKey, onProgress: (received, total) {
         if (total == null || total <= 0) return;
         final percent = (received * 100 ~/ total).clamp(0, 100);
+        _updateDownload(task, received: received, total: total);
         if (percent != lastPercent) {
           lastPercent = percent;
           onStatus?.call('正在下载 ${chosen.label} 视频 $percent%');
@@ -105,6 +113,7 @@ extension OnlineDownloadState on LumioAppState {
           releaseTransient(streamId);
         }
         final qualityNote = chosen.height < 720 ? '，未找到 720p 以上版本' : '';
+        _finishDownload(task, ok: true, message: '已下载 ${chosen.label}');
         return '已下载《${chosen.name}》MV（${chosen.label}$qualityNote，来源${chosen.source}），'
             '并关联到《${song.title}》。';
       } finally {
@@ -115,6 +124,9 @@ extension OnlineDownloadState on LumioAppState {
         }
       }
     } on FormatException catch (error) {
+      if (downloadTask != null) {
+        _finishDownload(downloadTask, ok: false, message: error.message);
+      }
       return 'MV 下载失败：${error.message}';
     } finally {
       _mvDownloading = false;
@@ -377,30 +389,57 @@ extension OnlineDownloadState on LumioAppState {
     void Function(String message)? onStatus,
   }) async {
     final downloader = OnlineSongDownloader(advisor: downloadAdvisor);
+    final task = _beginDownload(
+      id: 'song-$title-$artist',
+      title: artist.isEmpty ? title : '$title - $artist',
+      kind: MediaKind.audio,
+    );
     try {
       final resumeDir = Directory(
           '${(await getApplicationSupportDirectory()).path}/downloads/songs');
       await resumeDir.create(recursive: true);
       var lastPercent = -1;
-      final download = await downloader.download(
+      String? streamId;
+      final download = await downloader
+          .download(
         title,
         artist,
         expectedDuration: expectedDuration,
         onStatus: onStatus,
+        onDirectUrl: (direct) {
+          // 拿到直链立刻起播，下载在后台继续。
+          final id = 'song-stream-${_shortHash('$title|$artist')}';
+          streamId = id;
+          playStreaming(MediaItem(
+            id: id,
+            kind: MediaKind.audio,
+            title: title,
+            artist: artist,
+            album: '',
+            duration: expectedDuration ?? Duration.zero,
+            path: direct.toString(),
+            folder: '在线',
+            addedAt: DateTime.now(),
+            accentColor: const Color(0xff276d60),
+            streaming: true,
+          ));
+        },
         resumeDir: resumeDir,
         resumeKey: 'song-${_shortHash('$title|$artist')}',
         onProgress: (received, total) {
           if (total == null || total <= 0) return;
           final percent = (received * 100 ~/ total).clamp(0, 100);
+          _updateDownload(task, received: received, total: total);
           if (percent == lastPercent) return;
           lastPercent = percent;
           onStatus?.call('正在下载 $percent%');
         },
-      ).timeout(const Duration(minutes: 2), onTimeout: () {
+      )
+          .timeout(const Duration(minutes: 5), onTimeout: () {
         throw const FormatException('下载超时，已保留进度，稍后可以继续下载。');
       });
       try {
-        return await importOnlineAudio(
+        final imported = await importOnlineAudio(
           source: download.file,
           gequbaoId: 'agent',
           title: title,
@@ -408,6 +447,14 @@ extension OnlineDownloadState on LumioAppState {
           extension: download.extension,
           duration: download.duration,
         );
+        _finishDownload(task, ok: true, message: '已入库');
+        // 正在听这条流时切到本地文件，避免继续占着网络。
+        if (streamId != null && _currentItem?.id == streamId) {
+          final position = _position;
+          play(imported, startPosition: position);
+          releaseTransient(streamId!);
+        }
+        return imported;
       } finally {
         try {
           await download.file.delete();
@@ -415,7 +462,11 @@ extension OnlineDownloadState on LumioAppState {
           // 导入后临时文件可能已被系统清理。
         }
       }
-    } on FormatException {
+    } on FormatException catch (error) {
+      _finishDownload(task, ok: false, message: error.message);
+      rethrow;
+    } on Object catch (error) {
+      _finishDownload(task, ok: false, message: '$error');
       rethrow;
     } finally {
       downloader.close();

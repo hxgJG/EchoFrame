@@ -5,6 +5,7 @@ import '../../app/theme_catalog.dart';
 import '../../shared/widgets/content_width.dart';
 import '../../shared/widgets/section_header.dart';
 import '../device_transfer/device_transfer_page.dart';
+import '../downloads/downloads_page.dart';
 import '../subtitle_workbench/subtitle_workbench_page.dart';
 import 'ai_settings_page.dart';
 import 'app_update_page.dart';
@@ -83,6 +84,16 @@ class SettingsPage extends StatelessWidget {
                               '${state.audioCount} 首音乐 · ${state.videoCount} 个视频 · 扫描与歌词管理'),
                           _category(context, SettingsCategory.backup,
                               Icons.backup_outlined, '导出、导入、本机备份与云端备份'),
+                          _entry(
+                              title: '下载管理',
+                              subtitle: state.downloadTasks.isEmpty
+                                  ? '还没有下载任务'
+                                  : '${state.downloadTasks.length} 条任务',
+                              icon: Icons.cloud_download_outlined,
+                              onTap: () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                      builder: (_) =>
+                                          DownloadsPage(state: state)))),
                           if (state.platformCapabilities.supportsDeviceTransfer)
                             _entry(
                                 title: '设备互传',

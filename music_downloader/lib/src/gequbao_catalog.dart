@@ -106,9 +106,22 @@ class GequbaoCatalog {
     return null;
   }
 
+  /// 站点在高峰期单页要 10 秒以上，超时给宽一点，并且超时后重试一次。
   Future<Document> _page(Uri uri) async {
+    try {
+      return await _pageOnce(uri, const Duration(seconds: 30));
+    } on Object catch (error) {
+      final retryable = error is HttpException ||
+          error is TimeoutException ||
+          error is FormatException;
+      if (!retryable) rethrow;
+      return _pageOnce(uri, const Duration(seconds: 30));
+    }
+  }
+
+  Future<Document> _pageOnce(Uri uri, Duration timeout) async {
     final cancelled = Completer<void>();
-    final timer = Timer(const Duration(seconds: 15), cancelled.complete);
+    final timer = Timer(timeout, cancelled.complete);
     try {
       final request =
           http.AbortableRequest('GET', uri, abortTrigger: cancelled.future)

@@ -41,6 +41,7 @@ class OnlineSongDownloader {
     Directory? resumeDir,
     String? resumeKey,
     void Function(int received, int? total)? onProgress,
+    void Function(Uri directUrl)? onDirectUrl,
   }) async {
     final attempts = <DownloadAttempt>[];
     final song = await _findGequbao(title, artist);
@@ -57,6 +58,7 @@ class OnlineSongDownloader {
               dir: resumeDir,
               key: resumeKey,
               onProgress: onProgress,
+              onDirectUrl: onDirectUrl,
             );
           }
           download ??=

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -29,11 +30,13 @@ class QuarkAccessService {
     final script = await rootBundle.loadString(
       'packages/music_downloader/assets/$asset.js',
     );
+    // 网页端要等广告倒计时，正常情况下 30–90 秒；锁屏或后台时 WebKit 会
+    // 进一步限速，这里给一个硬上限，避免任务一直挂着。
     final values = await _channel.invokeMapMethod<String, Object?>('download', {
       'url': url.toString(),
       'script': script,
       'directUrl': true,
-    });
+    }).timeout(const Duration(seconds: 150));
     final raw = values?['url'] as String?;
     if (raw == null || raw.isEmpty) return null;
     final parsed = Uri.tryParse(raw);
@@ -50,9 +53,12 @@ class QuarkAccessService {
     required Directory dir,
     required String key,
     void Function(int received, int? total)? onProgress,
+    void Function(Uri directUrl)? onDirectUrl,
   }) async {
     final direct = await resolveDirectUrl(url);
     if (direct == null) return null;
+    // 拿到直链就先交给播放器起播，下载并行进行（边下边播）。
+    onDirectUrl?.call(direct);
     await dir.create(recursive: true);
     final target = File('${dir.path}/$key.mp3');
     final downloader = ResumableDownloader();

@@ -32,6 +32,7 @@ import '../core/lyrics/lyric_draft.dart';
 import '../core/lyrics/lyric_library.dart';
 import '../core/lyrics/lyrics_export.dart';
 import '../core/match/title_similarity.dart';
+import '../core/models/download_task.dart';
 import '../core/models/lumio_settings.dart';
 import '../core/models/media_item.dart';
 import '../core/models/playlist.dart';
@@ -70,6 +71,7 @@ import 'seed_data.dart';
 part 'app_state_library.dart';
 part 'app_state_ai.dart';
 part 'app_state_lyrics.dart';
+part 'app_state_downloads.dart';
 part 'app_state_online.dart';
 part 'app_state_updates.dart';
 part 'app_state_persistence.dart';
@@ -233,6 +235,10 @@ class LumioAppState extends ChangeNotifier {
   final Set<String> _onlineEnhancementRequests = <String>{};
   int _coverRevision = 0;
   bool _mvDownloading = false;
+  final List<DownloadTask> _downloadTasks = <DownloadTask>[];
+
+  /// 下载中心的任务列表（只读）。
+  List<DownloadTask> get downloadTasks => List.unmodifiable(_downloadTasks);
   SleepTimerMode? _sleepTimerMode;
   int _sleepTimerSongs = 0;
   bool _sleepTimerFinishSong = false;
