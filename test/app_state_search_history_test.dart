@@ -85,13 +85,15 @@ void main() {
     expect(app.recentSearches.contains('词 3'), isFalse);
   });
 
-  test('删除单条与清空都会落盘', () {
+  test('删除单条与清空都会落盘', () async {
     app.recordSearch('保留');
     app.removeRecentSearch('旧关键词');
     expect(app.recentSearches, <String>['保留']);
+    await Future<void>.delayed(Duration.zero);
     expect(storage.data['recentSearches'], <String>['保留']);
     app.clearRecentSearches();
     expect(app.recentSearches, isEmpty);
+    await Future<void>.delayed(Duration.zero);
     expect(storage.data['recentSearches'], isEmpty);
   });
 }

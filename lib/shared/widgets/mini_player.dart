@@ -70,7 +70,8 @@ class MiniPlayer extends StatelessWidget {
                           ),
                           Text(
                             item.kind == MediaKind.video
-                                ? item.subtitle
+                                ? item.subtitleWithResume(
+                                    state.resumePositionFor(item))
                                 : '${item.artist} • ${item.album}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,

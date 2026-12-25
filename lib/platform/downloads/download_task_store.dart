@@ -6,87 +6,116 @@ import 'package:path_provider/path_provider.dart';
 import '../../core/models/download_task.dart';
 import '../../core/models/media_item.dart';
 
-/// 把下载中心的任务落到 `downloads/tasks.json`，重启后还能看到未完成的任务。
-///
-/// 只保存恢复需要的信息：标题、来源、状态、已下载字节与结果媒体 id。
-/// `.part` 文件本身按 url/key 命名，任务里只存 key，重启后重新下载即可续上。
+/// 按提交顺序写入任务的不可变快照。只有完整写入后才替换活动存档。
 class DownloadTaskStore {
-  const DownloadTaskStore();
+  DownloadTaskStore({Future<Directory> Function()? directory})
+      : _directory = directory ?? _defaultDirectory;
 
-  Future<File> _file() async {
-    final root = await getApplicationSupportDirectory();
-    final dir = Directory('${root.path}/downloads');
-    await dir.create(recursive: true);
-    return File('${dir.path}/tasks.json');
-  }
+  final Future<Directory> Function() _directory;
+  Future<void> _tail = Future<void>.value();
+
+  static Future<Directory> _defaultDirectory() async =>
+      Directory('${(await getApplicationSupportDirectory()).path}/downloads');
 
   Future<List<DownloadTask>> load() async {
+    await _tail;
+    final file = File('${(await _directory()).path}/tasks.json');
+    final String text;
     try {
-      final file = await _file();
-      if (!await file.exists()) return const <DownloadTask>[];
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is! List) return const <DownloadTask>[];
-      final tasks = <DownloadTask>[];
-      for (final raw in decoded) {
-        if (raw is! Map) continue;
-        final id = '${raw['id'] ?? ''}'.trim();
-        final title = '${raw['title'] ?? ''}'.trim();
-        if (id.isEmpty || title.isEmpty) continue;
-        final kind = '${raw['kind'] ?? 'audio'}' == 'video'
-            ? MediaKind.video
-            : MediaKind.audio;
-        final status = switch ('${raw['status'] ?? ''}') {
-          'done' => DownloadStatus.done,
-          'failed' => DownloadStatus.failed,
-          _ => DownloadStatus.interrupted,
-        };
-        tasks.add(DownloadTask(
-          id: id,
-          title: title,
-          kind: kind,
-          status: status,
-          received: (raw['received'] as num?)?.toInt() ?? 0,
-          total: (raw['total'] as num?)?.toInt(),
-          message: raw['message'] as String?,
-          mediaId: raw['mediaId'] as String?,
-          resultMediaId: raw['resultMediaId'] as String?,
-          sourceTitle: raw['sourceTitle'] as String?,
-          sourceArtist: raw['sourceArtist'] as String?,
-        ));
-      }
-      return tasks;
-    } on Object {
-      return const <DownloadTask>[];
+      text = await file.readAsString();
+    } on FileSystemException catch (error) {
+      if (error.osError?.errorCode == 2 ||
+          (Platform.isWindows && error.osError?.errorCode == 3)) return [];
+      rethrow;
     }
+    final decoded = jsonDecode(text);
+    if (decoded is! List) throw const FormatException('下载存档不是任务列表。');
+    final ids = <String>{};
+    return [
+      for (final raw in decoded) _decodeTask(raw, ids),
+    ];
   }
 
-  Future<void> save(List<DownloadTask> tasks) async {
+  DownloadTask _decodeTask(Object? raw, Set<String> ids) {
+    if (raw is! Map ||
+        raw['id'] is! String ||
+        raw['title'] is! String ||
+        (raw['id'] as String).isEmpty ||
+        !ids.add(raw['id'] as String)) {
+      throw const FormatException('下载存档包含无效或重复任务。');
+    }
+    final kind = raw['kind'];
+    final status = kind != 'audio' && kind != 'video'
+        ? DownloadStatus.unknown
+        : switch (raw['status']) {
+            'running' || 'interrupted' => DownloadStatus.interrupted,
+            'done' => DownloadStatus.done,
+            'failed' => DownloadStatus.failed,
+            'cancelled' => DownloadStatus.cancelled,
+            _ => DownloadStatus.unknown,
+          };
+    final duration = raw['expectedDurationMs'] as int?;
+    final updated = raw['updatedAtMs'] as int?;
+    return DownloadTask(
+      id: raw['id'] as String,
+      title: raw['title'] as String,
+      kind: kind == 'video' ? MediaKind.video : MediaKind.audio,
+      status: status,
+      received: raw['received'] as int? ?? 0,
+      total: raw['total'] as int?,
+      message:
+          raw['status'] == 'running' ? '上次下载已中断' : raw['message'] as String?,
+      mediaId: raw['mediaId'] as String?,
+      resultMediaId: raw['resultMediaId'] as String?,
+      sourceTitle: raw['sourceTitle'] as String?,
+      sourceArtist: raw['sourceArtist'] as String?,
+      expectedDuration:
+          duration == null ? null : Duration(milliseconds: duration),
+      upgradeQuality: raw['upgradeQuality'] == true,
+      updatedAt:
+          updated == null ? null : DateTime.fromMillisecondsSinceEpoch(updated),
+    );
+  }
+
+  Future<void> save(Iterable<DownloadTask> tasks) {
+    final snapshot = jsonEncode([
+      for (final task in tasks)
+        <String, Object?>{
+          'id': task.id,
+          'title': task.title,
+          'kind': task.kind.name,
+          'status': task.status.name,
+          'received': task.received,
+          'total': task.total,
+          'message': task.message,
+          'mediaId': task.mediaId,
+          'resultMediaId': task.resultMediaId,
+          'sourceTitle': task.sourceTitle,
+          'sourceArtist': task.sourceArtist,
+          'expectedDurationMs': task.expectedDuration?.inMilliseconds,
+          if (task.upgradeQuality) 'upgradeQuality': true,
+          'updatedAtMs': task.updatedAt.millisecondsSinceEpoch,
+        },
+    ]);
+    final write = _tail.then((_) => _replace(snapshot));
+    _tail = write.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return write;
+  }
+
+  Future<void> _replace(String snapshot) async {
+    final root = await _directory();
+    await root.create(recursive: true);
+    final staging = await root.createTemp('.tasks-');
+    final staged = File('${staging.path}/tasks.json');
     try {
-      final file = await _file();
-      // 已完成且没有结果的任务没有恢复价值，避免文件无限增长。
-      final keep = tasks
-          .where((task) =>
-              task.status != DownloadStatus.done || task.resultMediaId != null)
-          .take(30)
-          .toList(growable: false);
-      await file.writeAsString(jsonEncode(<Map<String, Object?>>[
-        for (final task in keep)
-          <String, Object?>{
-            'id': task.id,
-            'title': task.title,
-            'kind': task.kind.name,
-            'status': task.status.name,
-            'received': task.received,
-            if (task.total != null) 'total': task.total,
-            if (task.message != null) 'message': task.message,
-            if (task.mediaId != null) 'mediaId': task.mediaId,
-            if (task.resultMediaId != null) 'resultMediaId': task.resultMediaId,
-            if (task.sourceTitle != null) 'sourceTitle': task.sourceTitle,
-            if (task.sourceArtist != null) 'sourceArtist': task.sourceArtist,
-          },
-      ]));
-    } on Object {
-      // 存档失败不影响下载本身。
+      await staged.writeAsString(snapshot, flush: true);
+      await staged.rename('${root.path}/tasks.json');
+    } finally {
+      try {
+        await staging.delete(recursive: true);
+      } on FileSystemException {
+        // A temporary directory left behind does not affect the active store.
+      }
     }
   }
 }

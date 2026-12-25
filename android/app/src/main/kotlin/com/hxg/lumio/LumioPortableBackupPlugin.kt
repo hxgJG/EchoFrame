@@ -81,19 +81,9 @@ class LumioPortableBackupPlugin(private val activity: Activity, messenger: Binar
                                     "playlists" to state.filterKeys { it == "playlists" || it == "schemaVersion" },
                                     "session" to state.filterKeys { it !in keys || it == "subtitleProjects" },
                                 ).mapValues { JSONObject(it.value).toString() }
-                                val storage = MMKV.defaultMMKV()
-                                val previous = JSONObject()
-                                for (name in partitions.keys) previous.put(name, storage.decodeString("state_$name") ?: JSONObject.NULL)
-                                check(storage.encode(JOURNAL, previous.toString())) { "无法保存恢复日志。" }
-                                storage.sync()
-                                try {
-                                    for ((name, json) in partitions) check(storage.encode("state_$name", json)) { "应用数据写入失败。" }
-                                    storage.sync()
-                                    storage.removeValueForKey(JOURNAL)
-                                    storage.sync()
-                                } catch (e: Exception) { recover(storage); throw e }
-                                activity.runOnUiThread { result.success(null) }
-                            } catch (e: Exception) { activity.runOnUiThread { result.error("backupCommit", e.message, null) } }
+                                 commitPartitions(MMKV.defaultMMKV(), partitions)
+                                 activity.runOnUiThread { result.success(null) }
+                             } catch (e: Exception) { activity.runOnUiThread { result.error(if (e is RollbackFailed) "rollbackFailed" else "backupCommit", e.message, null) } }
                         }
                     }
                     else -> result.notImplemented()
@@ -159,9 +149,39 @@ class LumioPortableBackupPlugin(private val activity: Activity, messenger: Binar
         private const val IMPORT = 2471
         private const val LIMIT = 2L * 1024 * 1024 * 1024
         private const val JOURNAL = "portable_backup_rollback_v1"
+        class RollbackFailed(cause: Exception) : IllegalStateException("无法回退上一次恢复。", cause)
+
+        @Synchronized
+        fun commitPartitions(storage: MMKV, partitions: Map<String, String>) {
+            check(partitions.keys == setOf("library", "session", "playlists"))
+            try { recover(storage) } catch (e: Exception) { throw RollbackFailed(e) }
+            val previous = JSONObject()
+            for (name in partitions.keys) {
+                val key = "state_$name"
+                previous.put(name, if (!storage.containsKey(key)) JSONObject.NULL else
+                    checkNotNull(storage.decodeString(key)) { "无法备份原有应用分区。" })
+            }
+            check(storage.encode(JOURNAL, previous.toString())) { "无法保存恢复日志。" }
+            storage.sync()
+            try {
+                for ((name, json) in partitions) check(storage.encode("state_$name", json)) { "应用数据写入失败。" }
+                storage.sync()
+                storage.removeValueForKey(JOURNAL)
+                storage.sync()
+            } catch (e: Exception) {
+                try { recover(storage) } catch (rollback: Exception) { throw RollbackFailed(rollback) }
+                throw e
+            }
+        }
+
+        @Synchronized
         fun recover(storage: MMKV) {
-            val raw = storage.decodeString(JOURNAL) ?: return
+            if (!storage.containsKey(JOURNAL)) return
+            val raw = checkNotNull(storage.decodeString(JOURNAL)) { "恢复日志无法读取。" }
             val previous = JSONObject(raw)
+            for (name in listOf("library", "session", "playlists")) {
+                check(previous.has(name)) { "恢复日志不完整。" }
+            }
             for (name in listOf("library", "session", "playlists")) {
                 if (previous.isNull(name)) storage.removeValueForKey("state_$name")
                 else check(storage.encode("state_$name", previous.getString(name))) { "备份恢复回滚失败。" }

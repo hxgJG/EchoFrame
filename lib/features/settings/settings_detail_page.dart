@@ -810,6 +810,18 @@ class SettingsDetailPage extends StatelessWidget {
                     title: const Text('备份状态'),
                     subtitle: Text(state.backupStatusMessage),
                   ),
+                  if (state.storageReadWarning case final warning?)
+                    ListTile(
+                      leading: const Icon(Icons.warning_amber_rounded),
+                      title: const Text('本地状态写保护'),
+                      subtitle: Text(warning),
+                      trailing: TextButton(
+                        onPressed: state.storageRetrying
+                            ? null
+                            : state.retryLocalStorage,
+                        child: Text(state.storageRetrying ? '读取中…' : '重试读取'),
+                      ),
+                    ),
                   if (state.portableBackupSupported)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),

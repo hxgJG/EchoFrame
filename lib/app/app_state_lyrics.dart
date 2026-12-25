@@ -119,13 +119,7 @@ extension LyricsState on LumioAppState {
     _replaceItem(item.copyWith(lyricTiming: timing));
     const partitions = {AppStoragePartition.library};
     try {
-      final snapshot = _snapshotState(partitions: partitions);
-      final storage = _appStorageRepository;
-      if (storage is PlatformAppStorageRepository) {
-        await storage.saveChecked(snapshot, partitions: partitions);
-      } else {
-        await storage.save(snapshot, partitions: partitions);
-      }
+      await _queueStateSave(partitions, checked: true);
       cancelLyricCalibration(draft);
       if (!_disposed) _notify();
       return null;
@@ -168,13 +162,7 @@ extension LyricsState on LumioAppState {
 
   Future<void> _saveAuthoringLibrary() async {
     const partitions = {AppStoragePartition.library};
-    final snapshot = _snapshotState(partitions: partitions);
-    final storage = _appStorageRepository;
-    if (storage is PlatformAppStorageRepository) {
-      await storage.saveChecked(snapshot, partitions: partitions);
-    } else {
-      await storage.save(snapshot, partitions: partitions);
-    }
+    await _queueStateSave(partitions, checked: true);
   }
 
   Future<void> saveLyricDraft(String id, LyricDraft draft) async {

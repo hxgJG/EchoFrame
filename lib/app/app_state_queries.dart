@@ -83,24 +83,29 @@ extension MediaQueryState on LumioAppState {
   }
 
   Map<String, MediaItem> get _mediaById {
-    final cached = _mediaByIdCache;
-    if (cached != null &&
-        identical(_mediaByIdAudio, _audioItems) &&
-        identical(_mediaByIdVideo, _videoItems)) {
-      return cached;
-    }
-    final index = <String, MediaItem>{
-      for (final item in _audioItems) item.id: item,
-      for (final item in _videoItems) item.id: item,
-      ..._transientMedia,
-    };
-    _mediaByIdCache = index;
-    _mediaByIdAudio = _audioItems;
-    _mediaByIdVideo = _videoItems;
-    return index;
+    final index = _libraryStore.byId;
+    return _transientMedia.isEmpty
+        ? index
+        : <String, MediaItem>{...index, ..._transientMedia};
   }
 
   MediaItem? _findItem(String mediaId) => _mediaById[mediaId];
+
+  /// Backup placeholders retain both IDs, but are not playback targets.
+  MediaItem? playableMvPartner(MediaItem item) {
+    item = _findItem(item.id) ?? item;
+    final audio = item.kind == MediaKind.audio;
+    final id = audio ? item.mvVideoId : item.mvForAudioId;
+    final partner = id == null ? null : _findItem(id);
+    if (partner == null ||
+        partner.kind == item.kind ||
+        item.availability != 'available' ||
+        partner.availability != 'available' ||
+        (!item.streaming &&
+            (audio ? partner.mvForAudioId : partner.mvVideoId) != item.id))
+      return null;
+    return partner;
+  }
 
   List<MediaItem> _itemsForIds(List<String> ids) {
     final index = _mediaById;
@@ -113,13 +118,13 @@ extension MediaQueryState on LumioAppState {
     if (_receivedMedia.containsKey(updated.id))
       _receivedMedia[updated.id] = updated;
     if (updated.kind == MediaKind.audio) {
-      _audioItems = _audioItems
+      _libraryStore.replaceAudio(_audioItems
           .map((item) => item.id == updated.id ? updated : item)
-          .toList(growable: false);
+          .toList(growable: false));
     } else {
-      _videoItems = _videoItems
+      _libraryStore.replaceVideo(_videoItems
           .map((item) => item.id == updated.id ? updated : item)
-          .toList(growable: false);
+          .toList(growable: false));
     }
     if (_currentItem?.id == updated.id) {
       _currentItem = updated;

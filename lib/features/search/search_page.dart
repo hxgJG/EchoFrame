@@ -217,6 +217,7 @@ class _SearchPageState extends State<SearchPage> {
               itemCount: results.length,
               itemBuilder: (context, index) => _LocalMediaCard(
                 item: results[index],
+                resumePosition: state.resumePositionFor(results[index]),
                 onTap: () => _play(context, results[index]),
               ),
             ),
@@ -228,6 +229,7 @@ class _SearchPageState extends State<SearchPage> {
               final item = results[index];
               return MediaTile(
                 item: item,
+                resumePosition: state.resumePositionFor(item),
                 onTap: () => _play(context, item),
                 trailing: Icon(
                   item.kind == MediaKind.audio
@@ -245,9 +247,11 @@ class _SearchPageState extends State<SearchPage> {
 }
 
 class _LocalMediaCard extends StatelessWidget {
-  const _LocalMediaCard({required this.item, required this.onTap});
+  const _LocalMediaCard(
+      {required this.item, required this.onTap, required this.resumePosition});
 
   final MediaItem item;
+  final Duration resumePosition;
   final VoidCallback onTap;
 
   @override
@@ -279,7 +283,7 @@ class _LocalMediaCard extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleSmall),
-                  Text(item.subtitle,
+                  Text(item.subtitleWithResume(resumePosition),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall

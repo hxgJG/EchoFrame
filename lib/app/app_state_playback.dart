@@ -10,7 +10,6 @@ extension PlaybackState on LumioAppState {
   /// 队列只保留这一首，避免把临时文件混进用户歌单。
   void playTransient(MediaItem item) {
     _transientMedia[item.id] = item;
-    _mediaByIdCache = null;
     _queueIds = <String>[item.id];
     _play(item, useExplicitQueue: true, manual: true);
   }
@@ -20,7 +19,6 @@ extension PlaybackState on LumioAppState {
   /// 条目只存在于内存（[releaseTransient] 释放），下载完成后再换成入库条目。
   void playStreaming(MediaItem item, {Duration startPosition = Duration.zero}) {
     _transientMedia[item.id] = item;
-    _mediaByIdCache = null;
     _queueIds = <String>[item.id];
     _play(item,
         startPosition: startPosition, useExplicitQueue: true, manual: true);
@@ -29,7 +27,6 @@ extension PlaybackState on LumioAppState {
   /// 清理不再使用的试听条目与文件。
   void releaseTransient(String mediaId) {
     final item = _transientMedia.remove(mediaId);
-    _mediaByIdCache = null;
     if (item == null) return;
     if (_queueIds.contains(mediaId)) {
       _queueIds =
@@ -429,7 +426,8 @@ extension PlaybackState on LumioAppState {
     if (_settings.equalizerPreset == preset) {
       return;
     }
-    _settings = _settings.copyWith(equalizerPreset: preset);
+    _settingsStore
+        .update((current) => current.copyWith(equalizerPreset: preset));
     _applyEqualizerPreset();
     _saveState();
     _notify();
@@ -441,10 +439,10 @@ extension PlaybackState on LumioAppState {
     }
     final gains = List<double>.from(_settings.customEqualizerGains);
     gains[index] = gain.clamp(-10, 10).toDouble();
-    _settings = _settings.copyWith(
-      equalizerPreset: EqualizerPreset.custom,
-      customEqualizerGains: gains,
-    );
+    _settingsStore.update((current) => current.copyWith(
+          equalizerPreset: EqualizerPreset.custom,
+          customEqualizerGains: gains,
+        ));
     _applyEqualizerPreset();
     _saveState();
     _notify();
@@ -745,10 +743,8 @@ extension PlaybackState on LumioAppState {
     _recordPosition();
     _rememberAudioPlayback();
     final resume = restarted ? Duration.zero : _initialPlaybackPosition(item);
-    _currentItem = item.copyWith(
-      playCount: item.playCount + 1,
-      lastPosition: resume,
-    );
+    _setResumePosition(item, resume);
+    _currentItem = item.copyWith(playCount: item.playCount + 1);
     _videoAspectRatio = null;
     _playbackError = null;
     _replaceItem(_currentItem!);
@@ -778,12 +774,7 @@ extension PlaybackState on LumioAppState {
       _stopPositionTimer();
       _recordPosition();
     }
-    _saveState(
-      partitions: const <AppStoragePartition>{
-        AppStoragePartition.session,
-        AppStoragePartition.library,
-      },
-    );
+    _saveState();
     _notify();
   }
 
@@ -794,12 +785,7 @@ extension PlaybackState on LumioAppState {
     _isPlaying = false;
     _stopPositionTimer();
     _recordPosition();
-    _saveState(
-      partitions: const <AppStoragePartition>{
-        AppStoragePartition.session,
-        AppStoragePartition.library,
-      },
-    );
+    _saveState();
     _notify();
   }
 
@@ -820,7 +806,7 @@ extension PlaybackState on LumioAppState {
       return;
     }
     _position = Duration.zero;
-    _replaceItem(current.copyWith(lastPosition: Duration.zero));
+    _setResumePosition(current, Duration.zero);
     if (_repeatMode == RepeatMode.one) {
       _position = Duration.zero;
       play(_currentItem ?? current);
@@ -841,12 +827,7 @@ extension PlaybackState on LumioAppState {
       _position = Duration.zero;
       _isPlaying = false;
       _stopPositionTimer();
-      _saveState(
-        partitions: const <AppStoragePartition>{
-          AppStoragePartition.session,
-          AppStoragePartition.library,
-        },
-      );
+      _saveState();
       _notify();
       return;
     }
@@ -934,16 +915,42 @@ extension PlaybackState on LumioAppState {
     _playbackRepository.stop();
   }
 
+  Duration resumePositionFor(MediaItem item) {
+    final milliseconds = _resumePositions[item.id];
+    return milliseconds == null
+        ? item.lastPosition
+        : Duration(milliseconds: milliseconds);
+  }
+
+  void _remapResumePositions(Map<String, String> remap) {
+    final moved = <String, int>{};
+    for (final entry in remap.entries) {
+      final position = _resumePositions.remove(entry.key);
+      if (position != null) moved[entry.value] = position;
+    }
+    for (final entry in moved.entries) {
+      _resumePositions.putIfAbsent(entry.key, () => entry.value);
+    }
+  }
+
+  bool _setResumePosition(MediaItem item, Duration position) {
+    if (position.isNegative) position = Duration.zero;
+    if (_transientMedia.containsKey(item.id) ||
+        _findItem(item.id) == null ||
+        resumePositionFor(item) == position) return false;
+    // An explicit zero must override positions from old library snapshots.
+    _resumePositions[item.id] = position.inMilliseconds;
+    return true;
+  }
+
   bool _recordPosition() {
     final item = _currentItem;
-    if (item == null || _transientMedia.containsKey(item.id)) return false;
+    if (item == null) return false;
     final nextLastPosition = item.duration > Duration.zero &&
             _position >= item.duration - LumioAppState._resumeEndThreshold
         ? Duration.zero
         : _position;
-    if (item.lastPosition == nextLastPosition) return false;
-    _replaceItem(item.copyWith(lastPosition: nextLastPosition));
-    return true;
+    return _setResumePosition(item, nextLastPosition);
   }
 
   void _saveResumePosition({bool forceSave = false}) {
@@ -957,12 +964,7 @@ extension PlaybackState on LumioAppState {
       }
       _lastResumePositionSaveAt = now;
     }
-    _saveState(
-      partitions: const <AppStoragePartition>{
-        AppStoragePartition.session,
-        AppStoragePartition.library,
-      },
-    );
+    _saveState();
   }
 
   void _applyEqualizerPreset() {
@@ -973,15 +975,15 @@ extension PlaybackState on LumioAppState {
   }
 
   Duration _initialPlaybackPosition(MediaItem item) {
-    if (item.lastPosition <= Duration.zero) {
+    final resume = resumePositionFor(item);
+    if (resume <= Duration.zero) {
       return Duration.zero;
     }
     if (item.duration <= LumioAppState._resumeEndThreshold ||
-        item.lastPosition >=
-            item.duration - LumioAppState._resumeEndThreshold) {
+        resume >= item.duration - LumioAppState._resumeEndThreshold) {
       return Duration.zero;
     }
-    return item.lastPosition;
+    return resume;
   }
 
   List<MediaItem> _nativePlaybackQueue(

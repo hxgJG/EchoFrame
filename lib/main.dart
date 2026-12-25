@@ -42,10 +42,25 @@ class _LumioAppState extends State<LumioApp> {
   final _navigatorKey = GlobalKey<NavigatorState>();
   LumioAppState get state => widget.state;
   late final AppLifecycleListener _lifecycle;
+  late (ThemeAccent, String, ThemeMode, SpectrumColorStyle) _appearance;
+
+  (ThemeAccent, String, ThemeMode, SpectrumColorStyle) _readAppearance() => (
+        state.settings.themeAccent,
+        state.settings.themeId,
+        state.settings.themeMode,
+        state.settings.spectrumColorStyle,
+      );
+
+  void _appearanceChanged() {
+    final next = _readAppearance();
+    if (next != _appearance) setState(() => _appearance = next);
+  }
 
   @override
   void initState() {
     super.initState();
+    _appearance = _readAppearance();
+    state.addListener(_appearanceChanged);
     _lifecycle = AppLifecycleListener(
       onHide: () => state.saveLocalPlayback(),
       onDetach: () => state.saveLocalPlayback(),
@@ -80,6 +95,9 @@ class _LumioAppState extends State<LumioApp> {
   void didUpdateWidget(covariant LumioApp oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.state != state) {
+      oldWidget.state.removeListener(_appearanceChanged);
+      _appearance = _readAppearance();
+      state.addListener(_appearanceChanged);
       oldWidget.state.desktopLyrics.onOpenCalibration = null;
       oldWidget.state.onExternalMediaOpened = null;
       state.desktopLyrics.onOpenCalibration = _openCalibration;
@@ -109,6 +127,7 @@ class _LumioAppState extends State<LumioApp> {
 
   @override
   void dispose() {
+    state.removeListener(_appearanceChanged);
     _lifecycle.dispose();
     if (Platform.isMacOS) _updateLifecycle.setMethodCallHandler(null);
     state.desktopLyrics.onOpenCalibration = null;
@@ -118,40 +137,31 @@ class _LumioAppState extends State<LumioApp> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        return MaterialApp(
-          navigatorKey: _navigatorKey,
-          debugShowCheckedModeBanner: false,
-          theme: LumioTheme.light(
-              accent: state.settings.themeAccent,
-              themeId: state.settings.themeId),
-          darkTheme: LumioTheme.dark(
-              accent: state.settings.themeAccent,
-              themeId: state.settings.themeId),
-          themeMode: state.settings.themeMode,
-          title: '忆光',
-          builder: (context, child) {
-            final scheme = Theme.of(context).colorScheme;
-            final spectrumPalette =
-                SpectrumPalette.preset(state.settings.spectrumColorStyle);
-            state.desktopLyrics.setAppearance({
-              'backgroundColor': scheme.surfaceContainerLow.toARGB32(),
-              'foregroundColor': LumioTheme.audioColor(context).toARGB32(),
-              'secondaryColor': scheme.onSurfaceVariant.toARGB32(),
-              'borderColor': scheme.outlineVariant.toARGB32(),
-              'dark': scheme.brightness == Brightness.dark,
-              'spectrumAccentColor': scheme.secondary.toARGB32(),
-              'spectrumColors': spectrumPalette.desktopColors,
-              'spectrumStops': spectrumPalette.stops,
-              'spectrumVertical': true,
-            });
-            return child!;
-          },
-          home: LumioShell(state: state),
-        );
+    final (accent, themeId, mode, spectrum) = _appearance;
+    return MaterialApp(
+      navigatorKey: _navigatorKey,
+      debugShowCheckedModeBanner: false,
+      theme: LumioTheme.light(accent: accent, themeId: themeId),
+      darkTheme: LumioTheme.dark(accent: accent, themeId: themeId),
+      themeMode: mode,
+      title: '忆光',
+      builder: (context, child) {
+        final scheme = Theme.of(context).colorScheme;
+        final spectrumPalette = SpectrumPalette.preset(spectrum);
+        state.desktopLyrics.setAppearance({
+          'backgroundColor': scheme.surfaceContainerLow.toARGB32(),
+          'foregroundColor': LumioTheme.audioColor(context).toARGB32(),
+          'secondaryColor': scheme.onSurfaceVariant.toARGB32(),
+          'borderColor': scheme.outlineVariant.toARGB32(),
+          'dark': scheme.brightness == Brightness.dark,
+          'spectrumAccentColor': scheme.secondary.toARGB32(),
+          'spectrumColors': spectrumPalette.desktopColors,
+          'spectrumStops': spectrumPalette.stops,
+          'spectrumVertical': true,
+        });
+        return child!;
       },
+      home: LumioShell(state: state),
     );
   }
 }
@@ -160,6 +170,12 @@ class LumioShell extends StatelessWidget {
   const LumioShell({super.key, required this.state});
 
   final LumioAppState state;
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: state,
+        builder: (context, _) => _buildShell(context),
+      );
 
   static const List<_LumioDestination> _destinations = <_LumioDestination>[
     _LumioDestination(
@@ -200,8 +216,7 @@ class LumioShell extends StatelessWidget {
     ),
   ];
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildShell(BuildContext context) {
     final shell = CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.digit1, meta: true): () =>

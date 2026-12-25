@@ -1,5 +1,7 @@
 import common from '@ohos.app.ability.common';
 import preferences from '@ohos.data.preferences';
+import fs from '@ohos.file.fs';
+import { BusinessError } from '@ohos.base';
 import {
   FlutterPlugin,
   FlutterPluginBinding,
@@ -14,6 +16,12 @@ import { AbilityPluginBinding } from '@ohos/flutter_ohos/src/main/ets/embedding/
 interface BackupInfoPayload {
   path: string;
   updatedAtMs: number;
+}
+
+interface StateGeneration {
+  session: Object;
+  library: Object;
+  playlists: Object;
 }
 
 const CHANNEL_NAME = 'lumio/app_storage';
@@ -63,6 +71,9 @@ export default class LumioAppStoragePlugin implements FlutterPlugin, AbilityAwar
       case 'restoreLatestBackup':
         this.restoreLatestBackup(result);
         break;
+      case 'commitRestore':
+        this.commitRestore(call, result);
+        break;
       case 'latestBackup':
         this.latestBackup(result);
         break;
@@ -80,9 +91,28 @@ export default class LumioAppStoragePlugin implements FlutterPlugin, AbilityAwar
         result.error('invalid_partition', '未知的应用存储分区。', null);
         return;
       }
+      const active = this.readGeneration();
+      if (active !== null) {
+        result.success(partition === 'session' ? active.session :
+          (partition === 'library' ? active.library : active.playlists));
+        return;
+      }
       const store = await this.getStore();
+      if (!await store.has(key)) {
+        result.success(null);
+        return;
+      }
       const json = await store.get(key, '') as string;
-      result.success(this.decodeObject(json));
+      try {
+        const value = this.decodeObject(json);
+        if (value === null || Array.isArray(value)) {
+          result.error('malformed', '应用分区不是有效的 JSON 对象。', null);
+          return;
+        }
+        result.success(value);
+      } catch (_) {
+        result.error('malformed', '应用分区不是有效的 JSON 对象。', null);
+      }
     } catch (error) {
       this.reportError(result, 'load_failed', '读取 HarmonyOS 应用状态失败。', error);
     }
@@ -96,9 +126,20 @@ export default class LumioAppStoragePlugin implements FlutterPlugin, AbilityAwar
         result.error('invalid_partition', '未知的应用存储分区。', null);
         return;
       }
-      const value: Object = call.argument('value') as Object;
+      const json = call.argument('valueJson') as string;
+      const value = this.decodeObject(json);
+      if (value === null || Array.isArray(value)) throw new Error('应用分区格式无效。');
+      const active = this.readGeneration();
+      if (active !== null) {
+        if (partition === 'session') active.session = value;
+        else if (partition === 'library') active.library = value;
+        else active.playlists = value;
+        this.writeGeneration(active);
+        result.success(null);
+        return;
+      }
       const store = await this.getStore();
-      await store.put(key, JSON.stringify(value));
+      await store.put(key, json);
       await store.flush();
       result.success(null);
     } catch (error) {
@@ -110,7 +151,10 @@ export default class LumioAppStoragePlugin implements FlutterPlugin, AbilityAwar
     try {
       const updatedAtMs = Date.now();
       const store = await this.getStore();
-      await store.put(BACKUP_KEY, JSON.stringify(call.args));
+      const json = call.args as string;
+      const value = this.decodeObject(json);
+      if (value === null || Array.isArray(value)) throw new Error('备份 JSON 格式无效。');
+      await store.put(BACKUP_KEY, json);
       await store.put(BACKUP_UPDATED_AT_KEY, updatedAtMs);
       await store.flush();
       result.success(this.backupInfo(updatedAtMs));
@@ -122,8 +166,14 @@ export default class LumioAppStoragePlugin implements FlutterPlugin, AbilityAwar
   private async restoreLatestBackup(result: MethodResult): Promise<void> {
     try {
       const store = await this.getStore();
+      if (!await store.has(BACKUP_KEY)) {
+        result.success(null);
+        return;
+      }
       const json = await store.get(BACKUP_KEY, '') as string;
-      result.success(this.decodeObject(json));
+      const value = this.decodeObject(json);
+      if (value === null || Array.isArray(value)) throw new Error('备份 JSON 格式无效。');
+      result.success(value);
     } catch (error) {
       this.reportError(result, 'restore_failed', '恢复 HarmonyOS 应用内备份失败。', error);
     }
@@ -144,6 +194,58 @@ export default class LumioAppStoragePlugin implements FlutterPlugin, AbilityAwar
       throw new Error('HarmonyOS Ability 上下文尚未就绪。');
     }
     return preferences.getPreferences(this.abilityContext, PREFERENCES_NAME);
+  }
+
+  private commitRestore(call: MethodCall, result: MethodResult): void {
+    try {
+      const value = JSON.parse(call.argument('partitionsJson') as string) as StateGeneration;
+      this.readGeneration();
+      this.writeGeneration(value);
+      result.success(null);
+    } catch (error) {
+      this.reportError(result, 'backup_commit', '提交应用恢复失败。', error);
+    }
+  }
+
+  private generationPath(): string {
+    const context = this.abilityContext;
+    if (context === null) throw new Error('HarmonyOS Ability 上下文尚未就绪。');
+    return `${context.filesDir}/active-state.json`;
+  }
+
+  private readGeneration(): StateGeneration | null {
+    const path = this.generationPath();
+    try {
+      fs.statSync(path);
+    } catch (error) {
+      if ((error as BusinessError).code === 13900002) return null; // ENOENT
+      throw error;
+    }
+    const value = JSON.parse(fs.readTextSync(path)) as StateGeneration;
+    this.checkGeneration(value);
+    return value;
+  }
+
+  private checkGeneration(value: StateGeneration): void {
+    if (!value || !value.session || !value.library || !value.playlists) {
+      throw new Error('活动状态分区不完整。');
+    }
+  }
+
+  private writeGeneration(value: StateGeneration): void {
+    this.checkGeneration(value);
+    const path = this.generationPath();
+    const staged = `${path}.next`;
+    const file = fs.openSync(staged, fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+    try {
+      const text = JSON.stringify(value);
+      fs.writeSync(file.fd, text);
+      fs.fsyncSync(file.fd);
+    } finally {
+      fs.closeSync(file);
+    }
+    this.checkGeneration(JSON.parse(fs.readTextSync(staged)) as StateGeneration);
+    fs.renameSync(staged, path);
   }
 
   private decodeObject(json: string): Object | null {

@@ -12,7 +12,7 @@ extension SettingsState on LumioAppState {
 
   void setHomeMode(HomeMode mode) {
     if (_settings.homeMode == mode) return;
-    _settings = _settings.copyWith(homeMode: mode);
+    _settingsStore.update((current) => current.copyWith(homeMode: mode));
     _saveState();
     _notify();
   }
@@ -27,7 +27,8 @@ extension SettingsState on LumioAppState {
   }
 
   void setSubtitleFontSize(double size) {
-    _settings = _settings.copyWith(subtitleFontSize: size.clamp(12, 28));
+    _settingsStore.update(
+        (current) => current.copyWith(subtitleFontSize: size.clamp(12, 28)));
     _saveState();
     _notify();
   }
@@ -36,7 +37,8 @@ extension SettingsState on LumioAppState {
     if (_settings.subtitleTextColor == color) {
       return;
     }
-    _settings = _settings.copyWith(subtitleTextColor: color);
+    _settingsStore
+        .update((current) => current.copyWith(subtitleTextColor: color));
     _saveState();
     _notify();
   }
@@ -45,7 +47,8 @@ extension SettingsState on LumioAppState {
     if (_settings.subtitlePosition == position) {
       return;
     }
-    _settings = _settings.copyWith(subtitlePosition: position);
+    _settingsStore
+        .update((current) => current.copyWith(subtitlePosition: position));
     _saveState();
     _notify();
   }
@@ -54,7 +57,7 @@ extension SettingsState on LumioAppState {
     if (_settings.videoScaleMode == mode) {
       return;
     }
-    _settings = _settings.copyWith(videoScaleMode: mode);
+    _settingsStore.update((current) => current.copyWith(videoScaleMode: mode));
     _saveState();
     _notify();
   }
@@ -64,62 +67,64 @@ extension SettingsState on LumioAppState {
     if (normalized.isEmpty || _settings.includedFolders.contains(normalized)) {
       return;
     }
-    _settings = _settings.copyWith(
-      includedFolders: <String>[..._settings.includedFolders, normalized],
-    );
+    _settingsStore.update((current) => current.copyWith(
+          includedFolders: <String>[...current.includedFolders, normalized],
+        ));
     _libraryStatusMessage = '已更新扫描包含文件夹，下次扫描会按新规则生效。';
     _saveState();
     _notify();
   }
 
   void removeIncludedFolder(String folder) {
-    _settings = _settings.copyWith(
-      includedFolders: _settings.includedFolders
-          .where((value) => value != folder)
-          .toList(growable: false),
-    );
+    _settingsStore.update((current) => current.copyWith(
+          includedFolders: current.includedFolders
+              .where((value) => value != folder)
+              .toList(growable: false),
+        ));
     _libraryStatusMessage = '已更新扫描包含文件夹，下次扫描会按新规则生效。';
     _saveState();
     _notify();
   }
 
   void setThemeMode(ThemeMode mode) {
-    _settings = _settings.copyWith(themeMode: mode);
+    _settingsStore.update((current) => current.copyWith(themeMode: mode));
     _saveState();
     _notify();
   }
 
   void setLyricSpectrumEnabled(bool enabled, {bool desktop = false}) {
-    _settings = desktop
-        ? _settings.copyWith(desktopSpectrumEnabled: enabled)
-        : _settings.copyWith(lyricSpectrumEnabled: enabled);
+    _settingsStore.update((current) => desktop
+        ? current.copyWith(desktopSpectrumEnabled: enabled)
+        : current.copyWith(lyricSpectrumEnabled: enabled));
     _saveState();
     _notify();
   }
 
   void setSpectrumColorStyle(SpectrumColorStyle style) {
     if (_settings.spectrumColorStyle == style) return;
-    _settings = _settings.copyWith(spectrumColorStyle: style);
+    _settingsStore
+        .update((current) => current.copyWith(spectrumColorStyle: style));
     _saveState();
     _notify();
   }
 
   void setThemeId(String id) {
     if (_settings.themeId == id) return;
-    _settings = _settings.copyWith(themeId: id);
+    _settingsStore.update((current) => current.copyWith(themeId: id));
     _saveState();
     _notify();
   }
 
   void toggleAutoArtwork(bool value) {
-    _settings = _settings.copyWith(autoArtwork: value);
+    _settingsStore.update((current) => current.copyWith(autoArtwork: value));
     _saveState();
     unawaited(refreshMissingArtwork());
     _notify();
   }
 
   void toggleOnlineEnhancement(bool value) {
-    _settings = _settings.copyWith(allowOnlineEnhancement: value);
+    _settingsStore
+        .update((current) => current.copyWith(allowOnlineEnhancement: value));
     _saveState();
     _notify();
     final item = _currentItem;
@@ -129,13 +134,13 @@ extension SettingsState on LumioAppState {
   }
 
   void toggleDynamicColor(bool value) {
-    _settings = _settings.copyWith(dynamicColor: value);
+    _settingsStore.update((current) => current.copyWith(dynamicColor: value));
     _saveState();
     _notify();
   }
 
   void toggleCrossfade(bool enabled) {
-    _settings = _settings.withCrossfadeEnabled(enabled);
+    _settingsStore.update((current) => current.withCrossfadeEnabled(enabled));
     _playbackRepository.setCrossfadeDuration(
       Duration(seconds: _settings.crossfadeSeconds),
     );
@@ -147,7 +152,7 @@ extension SettingsState on LumioAppState {
     if (_settings.themeAccent == accent) {
       return;
     }
-    _settings = _settings.copyWith(themeAccent: accent);
+    _settingsStore.update((current) => current.copyWith(themeAccent: accent));
     _saveState();
     _notify();
   }
@@ -156,13 +161,14 @@ extension SettingsState on LumioAppState {
     if (_settings.musicViewMode == mode) {
       return;
     }
-    _settings = _settings.copyWith(musicViewMode: mode);
+    _settingsStore.update((current) => current.copyWith(musicViewMode: mode));
     _saveState();
     _notify();
   }
 
   void setDefaultPlaybackView(PlaybackView view) {
-    _settings = _settings.copyWith(defaultPlaybackView: view);
+    _settingsStore
+        .update((current) => current.copyWith(defaultPlaybackView: view));
     _playbackView = view;
     _saveState();
     _notify();
@@ -170,21 +176,21 @@ extension SettingsState on LumioAppState {
 
   void adjustLyricOffset(Duration delta) {
     final next = _settings.lyricOffset + delta;
-    _settings = _settings.copyWith(
-      lyricOffset: Duration(
-        milliseconds: next.inMilliseconds.clamp(-10000, 10000),
-      ),
-    );
+    _settingsStore.update((current) => current.copyWith(
+          lyricOffset: Duration(
+            milliseconds: next.inMilliseconds.clamp(-10000, 10000),
+          ),
+        ));
     _saveState();
     _notify();
   }
 
   void setMinimumAudioDuration(Duration duration) {
-    _settings = _settings.copyWith(
-      minimumAudioDuration: Duration(
-        seconds: duration.inSeconds.clamp(0, 600),
-      ),
-    );
+    _settingsStore.update((current) => current.copyWith(
+          minimumAudioDuration: Duration(
+            seconds: duration.inSeconds.clamp(0, 600),
+          ),
+        ));
     _libraryStatusMessage = '扫描过滤已更新，下次扫描会按新规则生效。';
     _saveState();
     _notify();
@@ -197,20 +203,20 @@ extension SettingsState on LumioAppState {
             .any((value) => value.toLowerCase() == normalized.toLowerCase())) {
       return;
     }
-    _settings = _settings.copyWith(
-      excludedFolders: <String>[..._settings.excludedFolders, normalized],
-    );
+    _settingsStore.update((current) => current.copyWith(
+          excludedFolders: <String>[...current.excludedFolders, normalized],
+        ));
     _libraryStatusMessage = '已添加排除文件夹，下次扫描会跳过匹配路径。';
     _saveState();
     _notify();
   }
 
   void removeExcludedFolder(String folder) {
-    _settings = _settings.copyWith(
-      excludedFolders: _settings.excludedFolders
-          .where((value) => value != folder)
-          .toList(growable: false),
-    );
+    _settingsStore.update((current) => current.copyWith(
+          excludedFolders: current.excludedFolders
+              .where((value) => value != folder)
+              .toList(growable: false),
+        ));
     _libraryStatusMessage = '已更新排除文件夹，下次扫描会按新规则生效。';
     _saveState();
     _notify();

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:archive/archive_io.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lumio/core/backup/backup_settings.dart';
 import 'package:lumio/core/models/lumio_settings.dart';
 import 'package:lumio/platform/app_storage/portable_backup_repository.dart';
 
@@ -92,6 +93,75 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  test('旧备份只恢复白名单偏好，模型服务配置由本机决定', () {
+    final incoming = {
+      'themeId': 'violet',
+      'aiApiKey': 'old-sentinel',
+      'aiBaseUrl': 'https://backup.invalid',
+      'aiBaseUrls': ['https://backup.invalid'],
+      'aiModel': 'backup-model',
+      'aiAssistEnabled': true,
+    };
+    for (final local in [
+      const LumioSettings(),
+      const LumioSettings(
+        aiApiKey: 'local-sentinel',
+        aiBaseUrls: ['https://local.invalid'],
+        aiModel: 'local-model',
+        aiAssistEnabled: true,
+      ),
+    ]) {
+      final restored = restoredBackupSettings(incoming, local);
+      expect(restored['themeId'], 'violet');
+      expect(restored['aiApiKey'], local.aiApiKey);
+      expect(restored['aiBaseUrls'], local.aiBaseUrls);
+      expect(restored['aiModel'], local.aiModel);
+      expect(restored['aiAssistEnabled'], local.aiAssistEnabled);
+      expect(restored, isNot(contains('aiBaseUrl')));
+    }
+  });
+
+  test('导出和待上传的 ZIP 清单都不会携带本机服务配置', () async {
+    final local = {
+      ...const LumioSettings(
+        aiApiKey: 'secret-sentinel',
+        aiBaseUrls: ['https://local.invalid'],
+        aiModel: 'private-model',
+        aiAssistEnabled: true,
+      ).toJson(),
+      'aiBaseUrl': 'https://legacy.invalid',
+      'futureToken': 'future-sentinel',
+    };
+    snapshot['settings'] = local;
+    final repository = PortableBackupRepository();
+    for (final version in [1, 2]) {
+      final prepared = await repository.prepare(snapshot, version: version);
+      try {
+        final zip = ZipDecoder().decodeBytes(await prepared.file.readAsBytes());
+        final manifest = utf8.decode(
+          zip.files.singleWhere((e) => e.name == 'lumio-backup.json').content
+              as List<int>,
+        );
+        final settings = (jsonDecode(manifest) as Map)['state']['settings'];
+        expect(settings['themeId'], 'mint');
+        for (final key in [
+          'aiApiKey',
+          'aiBaseUrl',
+          'aiBaseUrls',
+          'aiModel',
+          'aiAssistEnabled',
+          'futureToken',
+        ]) {
+          expect(settings, isNot(contains(key)));
+        }
+        expect(manifest, isNot(contains('secret-sentinel')));
+        expect(local['aiApiKey'], 'secret-sentinel');
+      } finally {
+        await prepared.dispose();
+      }
+    }
+  });
+
   test('流式备份往返保留媒体、歌词、权重、歌单和进度', () async {
     final repository = PortableBackupRepository();
     expect(await repository.export(snapshot, version: 1), saved);
@@ -121,6 +191,11 @@ void main() {
             as Map;
     expect(manifest['version'], 2);
     manifest['platform'] = 'android';
+    (manifest['state']['settings'] as Map).addAll(<String, Object?>{
+      'aiApiKey': 'historical-sentinel',
+      'aiBaseUrl': 'https://legacy.invalid',
+      'aiAssistEnabled': true,
+    });
     final metadata = utf8.encode(jsonEncode(manifest));
     final encoder = ZipFileEncoder()
       ..create(saved, level: ZipFileEncoder.STORE);
@@ -130,6 +205,9 @@ void main() {
     final preview = (await PortableBackupRepository().select())!;
     expect(preview.metadataOnly, true);
     expect(preview.files, isEmpty);
+    expect(preview.state['settings'], isNot(contains('aiApiKey')));
+    expect(preview.state['settings'], isNot(contains('aiBaseUrl')));
+    expect(preview.state['settings'], isNot(contains('aiAssistEnabled')));
     final item = (preview.state['audioItems'] as List).single as Map;
     expect(item['path'], startsWith('lumio-backup://media/'));
     expect(jsonEncode(preview.state), isNot(contains(root.path)));

@@ -31,7 +31,8 @@ class AgentLoopOutcome {
   final String? text;
 
   /// 模型不可用时调用方应退回规则解析。
-  bool get shouldFallBack => stop == AgentRunStop.modelUnavailable;
+  bool get shouldFallBack =>
+      stop == AgentRunStop.modelUnavailable && record.toolCalls == 0;
 }
 
 class AgentLoop {
@@ -49,7 +50,8 @@ class AgentLoop {
   static const _modelTimeout = Duration(seconds: 60);
   static const _toolTimeout = Duration(seconds: 8);
 
-  Future<AgentLoopOutcome> run(String input) async {
+  Future<AgentLoopOutcome> run(String input,
+      {bool Function()? cancelled}) async {
     final record = AgentRunLog.begin(input, budget: budget);
     final watch = Stopwatch()..start();
     final parser = AgentAiParser(client);
@@ -63,6 +65,10 @@ class AgentLoop {
     var stop = AgentRunStop.budgetExhausted;
 
     while (step < budget.maxSteps) {
+      if (cancelled?.call() == true) {
+        stop = AgentRunStop.cancelled;
+        break;
+      }
       if (watch.elapsed > budget.maxDuration) {
         record.add(AgentRunEvent(
             step: step,
@@ -82,17 +88,33 @@ class AgentLoop {
         },
         timeout: _modelTimeout,
       );
+      if (cancelled?.call() == true) {
+        stop = AgentRunStop.cancelled;
+        break;
+      }
+      if (watch.elapsed > budget.maxDuration) break;
       if (!reply.ok) {
         record.add(AgentRunEvent(
           step: step,
           kind: 'error',
-          detail: '${reply.failure?.name}: ${reply.message ?? ''}',
+          detail: reply.failure?.name ?? 'unknown',
           elapsed: watch.elapsed,
         ));
-        stop = AgentRunStop.modelUnavailable;
+        stop = switch (reply.failure) {
+          AiFailureKind.network ||
+          AiFailureKind.timeout =>
+            AgentRunStop.modelUnavailable,
+          AiFailureKind.http when (reply.statusCode ?? 0) >= 500 =>
+            AgentRunStop.modelUnavailable,
+          AiFailureKind.refused => AgentRunStop.refused,
+          _ => AgentRunStop.invalidDecision,
+        };
+        if (repaired && stop == AgentRunStop.modelUnavailable) {
+          stop = AgentRunStop.invalidDecision;
+        }
         break;
       }
-      final raw = _decodeObject(reply.text!);
+      final raw = reply.truncated ? null : _decodeObject(reply.text!);
       if (raw == null) {
         record.add(AgentRunEvent(
           step: step,
@@ -110,7 +132,7 @@ class AgentLoop {
           step++;
           continue;
         }
-        stop = AgentRunStop.modelUnavailable;
+        stop = AgentRunStop.invalidDecision;
         break;
       }
 
@@ -127,6 +149,7 @@ class AgentLoop {
         final name = decision.name;
         final spec = registry.specFor(name);
         if (spec == null) {
+          repaired = true;
           observations.add(<String, Object?>{
             'tool': name,
             'ok': false,
@@ -137,19 +160,6 @@ class AgentLoop {
           step++;
           continue;
         }
-        if (!spec.risk.isReadOnly) {
-          // 有副作用的动作交给界面确认，循环到此为止。
-          record.add(AgentRunEvent(
-              step: step, kind: 'stop', tool: name, detail: '需要界面确认'));
-          stop = AgentRunStop.needsConfirmation;
-          AgentRunLog.finish(record, stop);
-          return AgentLoopOutcome(
-            stop: stop,
-            record: record,
-            command:
-                AgentAiCommand.side(AgentToolCall(name, args: decision.args)),
-          );
-        }
         if (toolCalls >= budget.maxToolCalls) {
           record.add(AgentRunEvent(
               step: step, kind: 'denied', tool: name, detail: '超出工具次数预算'));
@@ -158,6 +168,7 @@ class AgentLoop {
         }
         final check = registry.validate(name, decision.args);
         if (!check.ok) {
+          repaired = true;
           observations.add(<String, Object?>{
             'tool': name,
             'ok': false,
@@ -170,6 +181,21 @@ class AgentLoop {
               detail: check.errors.join(' ')));
           step++;
           continue;
+        }
+        if (!spec.risk.isReadOnly) {
+          if (repaired) {
+            stop = AgentRunStop.invalidDecision;
+            break;
+          }
+          record.add(AgentRunEvent(
+              step: step, kind: 'stop', tool: name, detail: '需要界面确认'));
+          stop = AgentRunStop.needsConfirmation;
+          AgentRunLog.finish(record, stop);
+          return AgentLoopOutcome(
+            stop: stop,
+            record: record,
+            command: AgentAiCommand.side(AgentToolCall(name, args: check.args)),
+          );
         }
         toolCalls++;
         final result = await _execute(spec, check.args);
@@ -194,6 +220,10 @@ class AgentLoop {
             stop: stop, record: record, text: decision.text);
       }
       if (decision is AgentDecisionCommand) {
+        if (repaired) {
+          stop = AgentRunStop.invalidDecision;
+          break;
+        }
         stop = AgentRunStop.completed;
         AgentRunLog.finish(record, stop);
         return AgentLoopOutcome(
@@ -205,7 +235,7 @@ class AgentLoop {
       record.add(AgentRunEvent(
           step: step, kind: 'error', detail: hint, elapsed: watch.elapsed));
       if (repaired) {
-        stop = AgentRunStop.modelUnavailable;
+        stop = AgentRunStop.invalidDecision;
         break;
       }
       repaired = true;

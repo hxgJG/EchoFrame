@@ -5,6 +5,7 @@ import 'package:lumio/core/backup/portable_backup_format.dart';
 import 'package:lumio/core/models/lumio_settings.dart';
 import 'package:lumio/core/models/media_item.dart';
 import 'package:lumio/platform/app_storage/app_storage_repository.dart';
+import 'package:lumio/platform/app_storage/platform_app_storage_repository.dart';
 import 'package:lumio/platform/media_library/lyric_package_repository.dart';
 import 'package:lumio/platform/media_library/media_library_repository.dart';
 import 'package:lumio/platform/media_library/platform_media_library_repository.dart';
@@ -48,7 +49,11 @@ class _Storage implements AppStorageRepository {
   @override
   Future<void> save(Map<String, Object?> value,
       {required Set<AppStoragePartition> partitions}) async {
-    data = value;
+    data = {
+      ...data,
+      for (final partition in partitions)
+        ...appStoragePartitionValue(value, partition),
+    };
   }
 
   @override
@@ -67,6 +72,45 @@ class _Library extends PlatformMediaLibraryRepository {
       result;
   @override
   Future<List<MediaSource>> listSources() async => [];
+}
+
+class _RecoverableStorage extends _Storage
+    implements
+        PartitionedAppStorageRepository,
+        TransactionalAppStorageRepository {
+  AppStoragePartition? unreadable;
+  PlatformException? commitError;
+  late Map<String, Object?> candidate;
+  int saves = 0;
+  int commits = 0;
+
+  @override
+  Future<Map<AppStoragePartition, AppStorageRead>> readPartitions() async => {
+        for (final partition in AppStoragePartition.values)
+          partition: partition == unreadable
+              ? const AppStorageRead(AppStorageReadStatus.failed)
+              : AppStorageRead(AppStorageReadStatus.present,
+                  value: appStoragePartitionValue(data, partition)),
+      };
+
+  @override
+  Future<void> save(Map<String, Object?> value,
+      {required Set<AppStoragePartition> partitions}) async {
+    saves++;
+    for (final partition in partitions) {
+      data.addAll(appStoragePartitionValue(value, partition));
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>?> restoreLatestBackup() async => candidate;
+
+  @override
+  Future<void> commitRestore(Map<String, Object?> snapshot) async {
+    commits++;
+    if (commitError case final error?) throw error;
+    data = snapshot;
+  }
 }
 
 void main() {
@@ -97,6 +141,197 @@ void main() {
     app.dispose();
   });
 
+  Future<void> restartWith(_Storage storage) async {
+    app.dispose();
+    app = LumioAppState(
+        appStorageRepository: storage, mediaLibraryRepository: library);
+    for (var i = 0; i < 200 && app.lyricLibraryBusy; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(app.lyricLibraryBusy, false);
+  }
+
+  test('视频续播兼容旧字段，拖动、暂停、片尾及重启只保存会话位置', () async {
+    storage.data['videoItems'] = [
+      {
+        'id': 'video',
+        'kind': 'video',
+        'path': '/synthetic/fixture.mp4',
+        'durationMs': 120000,
+        'lastPositionMs': 18000,
+      }
+    ];
+    await restartWith(storage);
+    var video = app.videoItems.single;
+    expect(app.resumePositionFor(video), const Duration(seconds: 18));
+    app.play(video);
+    expect(app.position, const Duration(seconds: 18));
+    await app.saveLocalPlayback();
+    final library = storage.data['videoItems'];
+    app.seekToFraction(.5);
+    app.togglePlaying();
+    await app.saveLocalPlayback();
+    expect(identical(storage.data['videoItems'], library), isTrue);
+    expect((storage.data['resumePositionsMs'] as Map)['video'], 60000);
+
+    await restartWith(storage);
+    video = app.videoItems.single;
+    app.play(video);
+    expect(app.position, const Duration(seconds: 60));
+    app.seekToFraction(.98);
+    await app.saveLocalPlayback();
+    expect((storage.data['resumePositionsMs'] as Map)['video'], 0);
+    await restartWith(storage);
+    video = app.videoItems.single;
+    expect(video.lastPosition, const Duration(seconds: 18));
+    expect(app.resumePositionFor(video), Duration.zero);
+    app.play(video);
+    expect(app.position, Duration.zero);
+    await app.deleteMediaFiles([video.id]);
+    await app.saveLocalPlayback();
+    expect((storage.data['resumePositionsMs'] as Map).containsKey('video'),
+        isFalse);
+  });
+
+  test('媒体库读取失败仍保留歌单，重读成功前冻结写入', () async {
+    final storage = _RecoverableStorage()
+      ..unreadable = AppStoragePartition.library;
+    storage.data['settings'] = const LumioSettings().toJson();
+    await restartWith(storage);
+    expect(app.audioItems, isEmpty);
+    expect(app.playlists.single.mediaIds, ['old-id']);
+    expect(app.storageReadWarning, contains('媒体库'));
+    await app.saveLocalPlayback();
+    await expectLater(app.prepareForApplicationUpdate(), throwsStateError);
+    expect(storage.saves, 0);
+    storage.unreadable = null;
+    await app.retryLocalStorage();
+    expect(app.audioItems.single.id, 'old-id');
+    expect(app.storageReadWarning, isNull);
+    await app.prepareForApplicationUpdate();
+    expect(storage.saves, 1);
+  });
+
+  test('跨端 MV 先恢复歌曲再恢复视频，重扫、重启和再次导出保留双向关系', () async {
+    final song = MediaItem.fromJson({
+      'id': 'old-id',
+      'kind': 'audio',
+      'title': '测试曲',
+      'artist': '测试者',
+      'path': '/device-a/song.mp3',
+      'durationMs': 9000,
+      'fileSizeBytes': 123,
+      'mvVideoId': 'old-video',
+      'isFavorite': true,
+    });
+    final video = MediaItem.fromJson({
+      'id': 'old-video',
+      'kind': 'video',
+      'title': '测试视频',
+      'artist': '测试者',
+      'path': '/device-a/mv.mp4',
+      'durationMs': 9000,
+      'fileSizeBytes': 456,
+      'mvForAudioId': 'old-id',
+    });
+    storage.data.addAll({
+      'audioItems': [song.toJson()],
+      'videoItems': [video.toJson()],
+      'settings': const LumioSettings().toJson(),
+      'playlists': [
+        {
+          'id': 'p1',
+          'name': '歌单',
+          'mediaIds': [video.id, song.id]
+        }
+      ],
+      'lastAudioItemId': song.id,
+      'subtitleProjects': [
+        {
+          'id': 'test-project',
+          'source': {'path': video.path}
+        }
+      ],
+    });
+    storage.data = portableState(storage.data)
+      ..['portableRestorePending'] = true;
+    validatePortableState(storage.data);
+    await restartWith(storage);
+    final localSong = song.copyWith(
+        id: 'new-song', path: '/device-b/song.mp3', clearMvVideo: true);
+    final localVideo = video.copyWith(
+        id: 'new-video', path: '/device-b/mv.mp4', clearMvForAudio: true);
+    library.result = MediaLibraryScanResult(
+        status: MediaLibraryScanStatus.completed, audioItems: [localSong]);
+    await app.scanMediaLibrary();
+    expect(app.audioItems.single.id, localSong.id);
+    expect(app.audioItems.single.isFavorite, true);
+    expect(app.playableMvPartner(app.audioItems.single), isNull);
+    expect(app.audioItems.single.mvVideoId, startsWith('portable-'));
+    final duplicate =
+        localVideo.copyWith(id: 'duplicate-video', path: '/duplicate/mv.mp4');
+    library.result = MediaLibraryScanResult(
+        status: MediaLibraryScanStatus.completed,
+        audioItems: [localSong],
+        videoItems: [localVideo, duplicate]);
+    await app.scanMediaLibrary();
+    expect(app.playableMvPartner(app.audioItems.single), isNull);
+    library.result = MediaLibraryScanResult(
+        status: MediaLibraryScanStatus.completed,
+        audioItems: [localSong],
+        videoItems: [localVideo]);
+    await app.scanMediaLibrary();
+    await app.saveLocalPlayback();
+    await restartWith(storage);
+    expect(app.playableMvPartner(app.audioItems.single)?.id, localVideo.id);
+    expect(app.playableMvPartner(app.videoItems.single)?.id, localSong.id);
+    expect(app.playlists.single.mediaIds, [localVideo.id, localSong.id]);
+    expect(app.queueItems.single.id, localSong.id);
+    expect(storage.data['lastAudioItemId'], localSong.id);
+    final exported = portableState(storage.data);
+    validatePortableState(exported);
+    final a = (exported['audioItems'] as List).single as Map;
+    final v = (exported['videoItems'] as List).single as Map;
+    expect(a['mvVideoId'], v['id']);
+    expect(v['mvForAudioId'], a['id']);
+    expect(
+        ((exported['subtitleProjects'] as List).single as Map)['source']
+            ['path'],
+        v['path']);
+  });
+
+  test('恢复失败不发布候选，回退失败冻结写入直到重读', () async {
+    final storage = _RecoverableStorage();
+    storage.data['settings'] = const LumioSettings().toJson();
+    storage.candidate = {
+      ...storage.data,
+      'playlists': <Object>[],
+      'queueIds': <String>[]
+    };
+    await restartWith(storage);
+    storage.commitError =
+        PlatformException(code: 'backupCommit', message: 'disk full');
+    await app.restoreLatestBackup();
+    expect(app.playlists.single.mediaIds, ['old-id']);
+    expect(storage.saves, 0);
+    await restartWith(storage);
+    expect(app.playlists.single.mediaIds, ['old-id']);
+
+    storage.commitError = PlatformException(code: 'rollbackFailed');
+    await app.restoreLatestBackup();
+    expect(app.storageReadWarning, contains('安全回退'));
+    await expectLater(app.prepareForApplicationUpdate(), throwsStateError);
+    expect(storage.saves, 0);
+    await app.retryLocalStorage();
+    expect(app.storageReadWarning, isNull);
+    storage.commitError = null;
+    await app.restoreLatestBackup();
+    expect(storage.commits, 3);
+    expect(app.playlists, isEmpty);
+    await restartWith(storage);
+    expect(app.playlists, isEmpty);
+  });
+
   test('迁移后空扫描保留尚未授权的媒体和歌单', () async {
     await app.scanMediaLibrary();
     expect(app.audioItems.single.id, 'old-id');
@@ -106,6 +341,9 @@ void main() {
   });
 
   test('重新授权后以新原生标识关联旧歌词、歌单及进度', () async {
+    storage.data['resumePositionsMs'] = {'old-id': 21000};
+    storage.data['positionMs'] = 21000;
+    await restartWith(storage);
     library.result = MediaLibraryScanResult(
         status: MediaLibraryScanStatus.completed,
         audioItems: [
@@ -127,10 +365,10 @@ void main() {
     expect(item.lyrics.single.text, '自定义歌词');
     expect(item.isFavorite, true);
     expect(item.shuffleWeight, 6);
-    expect(item.lastPosition.inMilliseconds, 12000);
+    expect(app.resumePositionFor(item).inMilliseconds, 21000);
     expect(app.playlists.single.mediaIds, ['new-id']);
     expect(app.currentItem?.id, 'new-id');
-    expect(app.position.inMilliseconds, 12000);
+    expect(app.position.inMilliseconds, 21000);
     expect(app.isPlaying, false);
   });
 

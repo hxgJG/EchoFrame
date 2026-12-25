@@ -1,10 +1,18 @@
+import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:flutter/services.dart';
 
+import '../../core/models/lumio_settings.dart';
+import '../../core/models/media_item.dart';
+import '../../core/models/playlist.dart';
 import 'app_storage_repository.dart';
 
-class PlatformAppStorageRepository implements AppStorageRepository {
+class PlatformAppStorageRepository
+    implements
+        AppStorageRepository,
+        PartitionedAppStorageRepository,
+        TransactionalAppStorageRepository {
   const PlatformAppStorageRepository({
     MethodChannel channel = const MethodChannel('lumio/app_storage'),
   }) : _channel = channel;
@@ -19,26 +27,65 @@ class PlatformAppStorageRepository implements AppStorageRepository {
 
   @override
   Future<Map<String, Object?>?> load() async {
-    if (!_isSupportedPlatform) {
-      return null;
+    final report = await readPartitions();
+    if (report.values.any((entry) => !entry.readable)) {
+      throw StateError('本地存储分区未全部读出。');
     }
+    final merged = <String, Object?>{
+      for (final entry in report.values) ...?entry.value,
+    };
+    return merged.isEmpty ? null : merged;
+  }
+
+  @override
+  Future<Map<AppStoragePartition, AppStorageRead>> readPartitions() async => {
+        for (final partition in AppStoragePartition.values)
+          partition: await _readPartition(partition),
+      };
+
+  Future<AppStorageRead> _readPartition(AppStoragePartition partition) async {
+    if (!_isSupportedPlatform)
+      return const AppStorageRead(AppStorageReadStatus.unsupported);
     try {
-      final merged = <String, Object?>{};
-      for (final partition in AppStoragePartition.values) {
-        final value = await _channel.invokeMapMethod<String, Object?>(
-          'loadPartition',
-          <String, Object?>{'partition': partition.name},
-        );
-        if (value != null) {
-          merged.addAll(value);
-        }
+      final value = await _channel.invokeMethod<Object?>(
+          'loadPartition', {'partition': partition.name});
+      if (value == null)
+        return const AppStorageRead(AppStorageReadStatus.missing);
+      if (value is! Map || value.keys.any((key) => key is! String)) {
+        return const AppStorageRead(AppStorageReadStatus.malformed);
       }
-      return merged.isEmpty ? null : merged;
+      final data = Map<String, Object?>.from(value);
+      final schema = data['schemaVersion'];
+      if (schema is int && schema > 2)
+        return const AppStorageRead(AppStorageReadStatus.unsupported);
+      if (!isValidStoragePartition(data, partition))
+        return const AppStorageRead(AppStorageReadStatus.malformed);
+      final local = appStoragePartitionValue(data, partition)
+        ..remove('schemaVersion');
+      return AppStorageRead(AppStorageReadStatus.present, value: local);
     } on MissingPluginException {
-      return null;
-    } on PlatformException {
-      return null;
+      return const AppStorageRead(AppStorageReadStatus.unsupported);
+    } on PlatformException catch (error) {
+      return AppStorageRead(error.code == 'malformed'
+          ? AppStorageReadStatus.malformed
+          : AppStorageReadStatus.failed);
+    } catch (_) {
+      return const AppStorageRead(AppStorageReadStatus.failed);
     }
+  }
+
+  @override
+  Future<void> commitRestore(Map<String, Object?> snapshot) async {
+    if (!_isSupportedPlatform) throw UnsupportedError('当前平台不支持事务恢复。');
+    final partitions = {
+      for (final partition in AppStoragePartition.values)
+        partition.name: appStoragePartitionValue(snapshot, partition),
+    };
+    await _channel.invokeMethod<void>('commitRestore', {
+      if (Platform.operatingSystem == 'ohos')
+        'partitionsJson': jsonEncode(partitions)
+      else ...{'state': snapshot, 'partitions': partitions},
+    });
   }
 
   @override
@@ -64,17 +111,16 @@ class PlatformAppStorageRepository implements AppStorageRepository {
     if (!_isSupportedPlatform) {
       throw UnsupportedError('当前平台不支持本地保存');
     }
-    await Future.wait(
-      partitions.map(
-        (partition) => _channel.invokeMethod<void>(
-          'savePartition',
-          <String, Object?>{
-            'partition': partition.name,
-            'value': appStoragePartitionValue(value, partition),
-          },
-        ),
-      ),
-    );
+    for (final partition in partitions) {
+      final partitionValue = appStoragePartitionValue(value, partition);
+      await _channel.invokeMethod<void>('savePartition', <String, Object?>{
+        'partition': partition.name,
+        if (Platform.operatingSystem == 'ohos')
+          'valueJson': jsonEncode(partitionValue)
+        else
+          'value': partitionValue,
+      });
+    }
   }
 
   @override
@@ -85,7 +131,7 @@ class PlatformAppStorageRepository implements AppStorageRepository {
     try {
       final result = await _channel.invokeMapMethod<String, Object?>(
         'createBackup',
-        value,
+        Platform.operatingSystem == 'ohos' ? jsonEncode(value) : value,
       );
       return _parseBackupInfo(result);
     } on MissingPluginException {
@@ -98,15 +144,9 @@ class PlatformAppStorageRepository implements AppStorageRepository {
   @override
   Future<Map<String, Object?>?> restoreLatestBackup() async {
     if (!_isSupportedPlatform) {
-      return null;
+      throw UnsupportedError('当前平台不支持本机恢复。');
     }
-    try {
-      return _channel.invokeMapMethod<String, Object?>('restoreLatestBackup');
-    } on MissingPluginException {
-      return null;
-    } on PlatformException {
-      return null;
-    }
+    return _channel.invokeMapMethod<String, Object?>('restoreLatestBackup');
   }
 
   @override
@@ -149,6 +189,60 @@ class PlatformAppStorageRepository implements AppStorageRepository {
       return value.round();
     }
     return int.tryParse(value?.toString() ?? '') ?? 0;
+  }
+}
+
+bool isValidStoragePartition(
+    Map<String, Object?> value, AppStoragePartition partition) {
+  if (value['schemaVersion'] != 1 && value['schemaVersion'] != 2) return false;
+  bool checkList(String key, bool Function(Map<String, Object?>) check) {
+    final records = value[key];
+    return records is List &&
+        records.every(
+            (entry) => entry is Map && check(Map<String, Object?>.from(entry)));
+  }
+
+  bool checkMedia(Map<String, Object?> json, MediaKind kind) {
+    final item = MediaItem.fromJson(json);
+    return item.id.isNotEmpty && item.path.isNotEmpty && item.kind == kind;
+  }
+
+  try {
+    switch (partition) {
+      case AppStoragePartition.library:
+        return checkList(
+                'audioItems', (json) => checkMedia(json, MediaKind.audio)) &&
+            checkList(
+                'videoItems', (json) => checkMedia(json, MediaKind.video));
+      case AppStoragePartition.playlists:
+        return checkList(
+            'playlists',
+            (json) =>
+                Playlist.fromJson(json).id.isNotEmpty &&
+                json['mediaIds'] is List &&
+                (json['mediaIds'] as List).every((id) => id is String));
+      case AppStoragePartition.session:
+        final settings = value['settings'];
+        if (settings is! Map) return false;
+        LumioSettings.fromJson(Map<String, Object?>.from(settings));
+        final positions = value['resumePositionsMs'];
+        if (value.containsKey('resumePositionsMs') &&
+            (positions is! Map ||
+                !positions.entries.every((e) =>
+                    e.key is String &&
+                    e.value is int &&
+                    (e.value as int) >= 0))) {
+          return false;
+        }
+        return ['queueIds', 'hiddenMediaIds', 'recentSearches'].every((key) =>
+                !value.containsKey(key) ||
+                (value[key] is List &&
+                    (value[key] as List).every((id) => id is String))) &&
+            (!value.containsKey('subtitleProjects') ||
+                value['subtitleProjects'] is List);
+    }
+  } on Object {
+    return false;
   }
 }
 

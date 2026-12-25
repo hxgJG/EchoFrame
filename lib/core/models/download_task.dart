@@ -1,12 +1,11 @@
 import '../models/media_item.dart';
 
 /// 一次下载任务的状态。
-enum DownloadStatus { running, done, failed, interrupted, cancelled }
+enum DownloadStatus { running, done, failed, interrupted, cancelled, unknown }
 
 /// 下载中心里的一条任务：歌曲或 MV。
 ///
-/// 只保存在内存里，应用退出后任务列表清空；未完成的文件本身留在
-/// `downloads/` 目录，重新下载时会自动续传。
+/// 任务状态会存档；下载器自己的临时文件可用于续传。
 class DownloadTask {
   DownloadTask({
     required this.id,
@@ -20,7 +19,10 @@ class DownloadTask {
     this.resultMediaId,
     this.sourceTitle,
     this.sourceArtist,
-  }) : updatedAt = DateTime.now();
+    this.expectedDuration,
+    this.upgradeQuality = false,
+    DateTime? updatedAt,
+  }) : updatedAt = updatedAt ?? DateTime.now();
 
   final String id;
 
@@ -35,6 +37,8 @@ class DownloadTask {
   /// 原始歌名/歌手，重试时用。
   final String? sourceTitle;
   final String? sourceArtist;
+  final Duration? expectedDuration;
+  final bool upgradeQuality;
   DownloadStatus status;
   int received;
   int? total;
@@ -43,6 +47,7 @@ class DownloadTask {
 
   /// 用户点了取消；下载器每个数据块检查一次。
   bool cancelRequested = false;
+  bool importing = false;
 
   double? get progress {
     final value = total;

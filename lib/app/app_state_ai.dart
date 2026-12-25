@@ -44,7 +44,8 @@ extension AiState on LumioAppState {
 
   void setAiAssistEnabled(bool enabled) {
     if (_settings.aiAssistEnabled == enabled) return;
-    _settings = _settings.copyWith(aiAssistEnabled: enabled);
+    _settingsStore
+        .update((current) => current.copyWith(aiAssistEnabled: enabled));
     if (enabled && _settings.aiConfigured) unawaited(refreshMissingArtwork());
     _saveState();
     _notify();
@@ -71,7 +72,8 @@ extension AiState on LumioAppState {
   void setAiDisplayName(String value) {
     final normalized = value.trim();
     if (normalized == _settings.aiDisplayName) return;
-    _settings = _settings.copyWith(aiDisplayName: normalized);
+    _settingsStore
+        .update((current) => current.copyWith(aiDisplayName: normalized));
     _saveState();
     _notify();
   }
@@ -83,7 +85,8 @@ extension AiState on LumioAppState {
     ];
     if (normalized.isEmpty) return;
     if (normalized.join('\n') == _settings.aiBaseUrls.join('\n')) return;
-    _settings = _settings.copyWith(aiBaseUrls: normalized);
+    _settingsStore
+        .update((current) => current.copyWith(aiBaseUrls: normalized));
     _saveState();
     _notify();
   }
@@ -91,7 +94,7 @@ extension AiState on LumioAppState {
   void setAiModel(String value) {
     final normalized = value.trim();
     if (normalized.isEmpty || normalized == _settings.aiModel) return;
-    _settings = _settings.copyWith(aiModel: normalized);
+    _settingsStore.update((current) => current.copyWith(aiModel: normalized));
     _saveState();
     _notify();
   }
@@ -99,7 +102,7 @@ extension AiState on LumioAppState {
   void setAiApiKey(String value) {
     final normalized = value.trim();
     if (normalized == _settings.aiApiKey) return;
-    _settings = _settings.copyWith(aiApiKey: normalized);
+    _settingsStore.update((current) => current.copyWith(aiApiKey: normalized));
     _saveState();
     _notify();
   }

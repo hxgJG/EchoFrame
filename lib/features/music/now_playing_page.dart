@@ -206,7 +206,10 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      isVideo ? item.subtitle : item.artist,
+                      isVideo
+                          ? item
+                              .subtitleWithResume(state.resumePositionFor(item))
+                          : item.artist,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.center,
@@ -1461,6 +1464,7 @@ class _ToolRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final isVideo = item.kind == MediaKind.video;
     final mediaColor = LumioTheme.mediaColor(item.kind, context);
+    final partner = state.playableMvPartner(item);
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
       children: <Widget>[
@@ -1482,7 +1486,7 @@ class _ToolRow extends StatelessWidget {
               color: mediaColor,
             ),
           ),
-        if (!isVideo && item.mvVideoId == null)
+        if (!isVideo && partner == null)
           IconButton(
             tooltip: '找 MV',
             onPressed: () => _findMvFor(context, state, item),
@@ -1494,31 +1498,16 @@ class _ToolRow extends StatelessWidget {
             onPressed: () => showSleepTimerSheet(context, state),
             icon: Icon(Icons.bedtime_rounded, color: mediaColor),
           ),
-        if (isVideo && item.mvForAudioId != null)
+        if (isVideo && partner != null)
           IconButton(
             tooltip: '回到歌曲',
-            onPressed: () {
-              final song = state.mediaForId(item.mvForAudioId!);
-              if (song != null) state.play(song);
-            },
+            onPressed: () => state.play(partner),
             icon: Icon(Icons.music_note_rounded, color: mediaColor),
           ),
-        if (isVideo && item.mvForAudioId != null)
-          IconButton(
-            tooltip: '回到歌曲',
-            onPressed: () {
-              final song = state.mediaForId(item.mvForAudioId!);
-              if (song != null) state.play(song);
-            },
-            icon: Icon(Icons.music_note_rounded, color: mediaColor),
-          ),
-        if (!isVideo && item.mvVideoId != null)
+        if (!isVideo && partner != null)
           IconButton(
             tooltip: '播放 MV',
-            onPressed: () {
-              final video = state.mediaForId(item.mvVideoId!);
-              if (video != null) state.play(video);
-            },
+            onPressed: () => state.play(partner),
             icon: Icon(Icons.movie_creation_outlined, color: mediaColor),
           ),
         IconButton(

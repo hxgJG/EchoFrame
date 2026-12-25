@@ -43,8 +43,11 @@ enum AgentRunStop {
   /// 用完了步数、工具次数或时间。
   budgetExhausted,
 
-  /// 模型不可用或输出始终不合法，调用方退回规则解析。
+  /// 仅服务不可用，且尚无执行时，才允许退回规则解析。
   modelUnavailable,
+
+  invalidDecision,
+  refused,
 
   /// 运行被取消。
   cancelled,

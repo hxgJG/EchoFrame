@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import '../models/media_item.dart';
+import 'backup_settings.dart';
+
+const _mediaPartitions = ['audioItems', 'videoItems'];
 
 const portableMediaSource = 'lumio-backup';
 const portableMetadataLimit = 128 * 1024 * 1024;
@@ -16,18 +19,27 @@ String portableKey(MediaItem item) =>
 
 /// Native paths, authorizations and local IDs never leave the exporting device.
 Map<String, Object?> portableState(Map<String, Object?> snapshot) {
-  final state =
-      Map<String, Object?>.from(jsonDecode(jsonEncode(snapshot)) as Map);
-  final remap = <String, String>{};
+  final state = Map<String, Object?>.from(jsonDecode(jsonEncode({
+    ...snapshot,
+    'settings': backupSettings(snapshot['settings']),
+  })) as Map);
+  final items = [
+    for (final key in _mediaPartitions)
+      for (final raw in state[key] as List)
+        MediaItem.fromJson(Map<String, Object?>.from(raw as Map)),
+  ];
+  final remap = {
+    for (final item in items) item.id: 'portable-${portableKey(item)}'
+  };
+  final links = portableMvLinks(items, remap);
   final pathRefs = <String, String>{};
-  for (final key in ['audioItems', 'videoItems']) {
+  for (final key in _mediaPartitions) {
     state[key] = (state[key] as List).map((raw) {
       final item = MediaItem.fromJson(Map<String, Object?>.from(raw as Map));
-      final id = 'portable-${portableKey(item)}';
-      remap[item.id] = id;
+      final id = remap[item.id]!;
       final path = 'lumio-backup://media/$id';
       pathRefs[item.path] = path;
-      return item.toJson()
+      return withPortableMvLink(item, links[item.id]).toJson()
         ..['id'] = id
         ..['path'] = path
         ..['folder'] = ''
@@ -44,18 +56,7 @@ Map<String, Object?> portableState(Map<String, Object?> snapshot) {
         };
     }).toList();
   }
-  List<String> refs(Object? raw) => (raw as List? ?? [])
-      .whereType<String>()
-      .where(remap.containsKey)
-      .map((id) => remap[id]!)
-      .toList();
-  for (final raw in state['playlists'] as List) {
-    (raw as Map)['mediaIds'] = refs(raw['mediaIds']);
-  }
-  state['queueIds'] = refs(state['queueIds']);
-  state['hiddenMediaIds'] = refs(state['hiddenMediaIds']);
-  state['currentItemId'] = remap[state['currentItemId']];
-  state['lastAudioItemId'] = remap[state['lastAudioItemId']];
+  remapPortableCollections(state, remap, dropMissing: true);
   state['receivedMedia'] = {
     'version': 1,
     'items': [],
@@ -115,6 +116,51 @@ Map<String, Object?> portableState(Map<String, Object?> snapshot) {
   };
   state.removeWhere((key, _) => !allowed.contains(key));
   return state;
+}
+
+/// Returns relationships by original ID, pointing at remapped IDs. A retained
+/// placeholder is an identity, not an available playback target.
+Map<String, String> portableMvLinks(
+    Iterable<MediaItem> items, Map<String, String> remap) {
+  final byId = {for (final item in items) item.id: item};
+  final edges = <String, Set<String>>{};
+  for (final item in byId.values) {
+    final to =
+        byId[item.kind == MediaKind.audio ? item.mvVideoId : item.mvForAudioId];
+    if (to == null || to.kind == item.kind) continue;
+    (edges[item.id] ??= {}).add(to.id);
+    (edges[to.id] ??= {}).add(item.id);
+  }
+  return {
+    for (final entry in edges.entries)
+      if (entry.value.length == 1 && edges[entry.value.single]!.length == 1)
+        entry.key: remap[entry.value.single] ?? entry.value.single,
+  };
+}
+
+MediaItem withPortableMvLink(MediaItem item, String? target) => item.copyWith(
+      mvVideoId: item.kind == MediaKind.audio ? target : null,
+      clearMvVideo: item.kind != MediaKind.audio || target == null,
+      mvForAudioId: item.kind == MediaKind.video ? target : null,
+      clearMvForAudio: item.kind != MediaKind.video || target == null,
+    );
+
+void remapPortableCollections(
+    Map<String, Object?> state, Map<String, String> remap,
+    {bool dropMissing = false}) {
+  String? id(Object? value) =>
+      value is String ? remap[value] ?? (dropMissing ? null : value) : null;
+  List<String> refs(Object? raw) =>
+      (raw as List? ?? []).map(id).whereType<String>().toList();
+  for (final raw in state['playlists'] as List) {
+    (raw as Map)['mediaIds'] = refs(raw['mediaIds']);
+  }
+  for (final key in ['queueIds', 'hiddenMediaIds']) {
+    state[key] = refs(state[key]);
+  }
+  for (final key in ['currentItemId', 'lastAudioItemId']) {
+    state[key] = id(state[key]);
+  }
 }
 
 void validatePortableState(Map<String, Object?> state) {
@@ -259,5 +305,6 @@ MediaItem bindPortableMedia(MediaItem saved, MediaItem local) => local.copyWith(
       lyricMatchAliases: saved.lyricMatchAliases,
       subtitles: saved.subtitles.isNotEmpty ? saved.subtitles : local.subtitles,
       subtitleState: saved.subtitleState,
+      resolution: saved.resolution ?? local.resolution,
       backupIdentity: saved.backupIdentity,
     );

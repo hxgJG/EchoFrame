@@ -1,0 +1,192 @@
+part of 'app_state.dart';
+
+int perfRootBuilds = 0;
+
+class PerfStorage implements AppStorageRepository {
+  PerfStorage(this.data);
+  final Map<String, Object?> data;
+  int writes = 0, libraryWrites = 0, encodedBytes = 0;
+  @override
+  Future<Map<String, Object?>> load() async => data;
+  @override
+  Future<void> save(Map<String, Object?> value,
+      {required Set<AppStoragePartition> partitions}) async {
+    writes++;
+    if (partitions.contains(AppStoragePartition.library)) libraryWrites++;
+    encodedBytes += utf8.encode(jsonEncode(value)).length;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class PerfPlayback implements PlaybackRepository {
+  Duration sample = Duration.zero;
+  @override
+  final events = const Stream<PlaybackEvent>.empty();
+  @override
+  int? get videoTextureId => null;
+  @override
+  Future<Duration> position() async => sample;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => Future<void>.value();
+}
+
+class PerfDownloads extends DownloadTaskStore {
+  @override
+  Future<List<DownloadTask>> load() async => [];
+  @override
+  Future<void> save(Iterable<DownloadTask> tasks) async {}
+}
+
+MediaItem perfItem(int i, bool pending) {
+  final file = 'sample-$i.${i.isEven ? 'mp3' : 'mp4'}';
+  return MediaItem.fromJson({
+    'id': '${pending ? 'old' : 'local'}-$i',
+    'kind': i.isEven ? 'audio' : 'video',
+    'path': '/${pending ? 'missing' : 'synthetic'}/$file',
+    'title': 'Sample $i',
+    'artist': 'Artist ${i % 20}',
+    'album': 'Album ${i % 50}',
+    'durationMs': 600000,
+    'fileSizeBytes': 100000 + i,
+    'artworkPath': 'fixture',
+    if (pending) ...{
+      'sourceId': portableMediaSource,
+      'availability': 'permissionRequired',
+      'backupIdentity': {'fileName': file, 'key': 'stable-$i'},
+      if (i.isEven) 'mvVideoId': 'old-${i + 1}',
+      if (i.isOdd) 'mvForAudioId': 'old-${i - 1}',
+    },
+  });
+}
+
+Future<void> runPerf(
+    void Function(LumioAppState) mount, int Function() rootBuilds) async {
+  final frames = <ui.FrameTiming>[];
+  WidgetsBinding.instance.addTimingsCallback(frames.addAll);
+  for (final size in [1000, 10000, 50000]) {
+    final locals = List.generate(size, (i) => perfItem(i, false));
+    final pending = List.generate(size, (i) => perfItem(i, true));
+    final data = <String, Object?>{
+      'schemaVersion': 2,
+      'audioItems': [
+        for (final e in locals)
+          if (e.kind == MediaKind.audio) e.toJson()
+      ],
+      'videoItems': [
+        for (final e in locals)
+          if (e.kind == MediaKind.video) e.toJson()
+      ],
+      'settings': {'autoArtwork': false, 'allowOnlineEnhancement': false},
+    };
+    for (var run = 0; run < 6; run++) {
+      final storage = PerfStorage(data), playback = PerfPlayback();
+      final start = Stopwatch()..start();
+      final state = LumioAppState(
+          appStorageRepository: storage,
+          playbackRepository: playback,
+          downloadTaskStore: PerfDownloads());
+      await state.startupReady;
+      mount(state);
+      await WidgetsBinding.instance.endOfFrame;
+      final firstFrameUs = start.elapsedMicroseconds;
+      final tasks = List.generate(
+          4,
+          (i) => state._beginDownload(
+              id: 'task-$i', title: 'Task $i', kind: MediaKind.video));
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      var events = 0;
+      void count() => events++;
+      state.addListener(count);
+      frames.clear();
+      final beforeRoot = rootBuilds();
+      for (var i = 1; i <= 100; i++) {
+        for (final task in tasks) {
+          state._updateDownload(task, received: i, total: 101);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 7));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      int? p95(Iterable<int> values) {
+        final ordered = values.toList()..sort();
+        return ordered.isEmpty
+            ? null
+            : ordered[(ordered.length * .95).ceil() - 1];
+      }
+
+      final progress = {
+        'rootBuilds': rootBuilds() - beforeRoot,
+        'globalEvents': events,
+        'buildP95Us': p95(frames.map((f) => f.buildDuration.inMicroseconds)),
+        'rasterP95Us': p95(frames.map((f) => f.rasterDuration.inMicroseconds)),
+        'frames': frames.length,
+      };
+      state.removeListener(count);
+      state._finishDownload(tasks[0], ok: true);
+      state._finishDownload(tasks[1], ok: false, message: 'fixture');
+      state.cancelDownload(tasks[2].id);
+      state._updateDownload(tasks[2], received: 99, total: 101);
+      if (tasks[0].received != 101 ||
+          tasks[1].status != DownloadStatus.failed ||
+          tasks[2].status != DownloadStatus.cancelled ||
+          tasks[2].received != 100) {
+        throw StateError('Incorrect download terminal state');
+      }
+      state._currentItem = state._videoItems.last;
+      state._isPlaying = true;
+      final originalList = state._videoItems;
+      final sample = Stopwatch()..start();
+      for (var i = 1; i <= 100; i++) {
+        playback.sample = Duration(seconds: i);
+        await state._syncPlaybackPosition();
+      }
+      await state._storageWriteTail;
+      sample.stop();
+      final position = {
+        'sampleUs': sample.elapsedMicroseconds,
+        'listReplaced': !identical(originalList, state._videoItems),
+        'writes': storage.writes,
+        'libraryWrites': storage.libraryWrites,
+        'encodedBytes': storage.encodedBytes
+      };
+      state._isPlaying = false;
+      state._libraryStore
+          .replaceAudio(pending.where((e) => e.kind == MediaKind.audio));
+      state._libraryStore
+          .replaceVideo(pending.where((e) => e.kind == MediaKind.video));
+      state._currentItem = state._videoItems.last;
+      state._queueIds = [pending.first.id];
+      state._lastAudioItemId = pending.first.id;
+      state._playlistsStore.replace([
+        Playlist.fromJson({
+          'id': 'p',
+          'name': 'P',
+          'mediaIds': [pending.first.id, pending.last.id]
+        })
+      ]);
+      final match = Stopwatch()..start();
+      state._associatePortableItems(locals);
+      match.stop();
+      if (state._audioItems.first.mvVideoId != locals[1].id ||
+          state._videoItems.first.mvForAudioId != locals.first.id ||
+          state._currentItem?.id != locals.last.id ||
+          state._queueIds.single != locals.first.id ||
+          state._playlists.single.mediaIds.last != locals.last.id) {
+        throw StateError('Incorrect association');
+      }
+      await state._storageWriteTail;
+      stdout.writeln('PERF ${jsonEncode({
+            'size': size,
+            'run': run,
+            'firstFrameUs': firstFrameUs,
+            ...progress,
+            ...position,
+            'relinkUs': match.elapsedMicroseconds,
+            'rssBytes': ProcessInfo.currentRss
+          })}');
+      WidgetsBinding.instance.addPostFrameCallback((_) => state.dispose());
+    }
+  }
+  exit(0);
+}

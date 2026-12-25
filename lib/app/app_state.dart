@@ -25,6 +25,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../core/ai/ai_client.dart';
 import '../core/ai/ai_download_advisor.dart';
+import '../core/backup/backup_settings.dart';
 import '../core/backup/portable_backup_format.dart';
 import '../core/device_transfer/transfer_protocol.dart';
 import '../core/lyrics/lrc_parser.dart';
@@ -68,7 +69,13 @@ import '../platform/playback/audio_spectrum_controller.dart';
 import '../platform/playback/platform_playback_repository.dart';
 import '../platform/playback/playback_repository.dart';
 import '../platform/subtitle_workbench/subtitle_workbench_repository.dart';
+import 'app_command.dart';
+import 'download_manager.dart';
+import 'library_store.dart';
+import 'playback_store.dart';
+import 'playlist_store.dart';
 import 'seed_data.dart';
+import 'settings_store.dart';
 
 part 'app_state_ai.dart';
 part 'app_state_downloads.dart';
@@ -99,6 +106,7 @@ class LumioAppState extends ChangeNotifier {
         const PlatformAppStorageRepository(),
     PlaybackRepository? playbackRepository,
     OnlineEnhancementRepository? onlineEnhancementRepository,
+    DownloadTaskStore? downloadTaskStore,
     PlatformCapabilities? platformCapabilities,
   })  : _mediaLibraryRepository = mediaLibraryRepository,
         _appStorageRepository = appStorageRepository,
@@ -106,11 +114,22 @@ class LumioAppState extends ChangeNotifier {
             playbackRepository ?? PlatformPlaybackRepository(),
         _onlineEnhancementRepository =
             onlineEnhancementRepository ?? FileOnlineEnhancementRepository(),
+        _providedDownloadTaskStore = downloadTaskStore,
         _platformCapabilities =
             platformCapabilities ?? PlatformCapabilities.current(),
-        _audioItems = List<MediaItem>.from(seedAudioItems),
-        _videoItems = List<MediaItem>.from(seedVideoItems),
-        _playlists = List<Playlist>.from(seedPlaylists) {
+        _libraryStore = LibraryStore(seedAudioItems, seedVideoItems) {
+    _downloads = DownloadManager(
+      store: _providedDownloadTaskStore ?? DownloadTaskStore(),
+      writable: () =>
+          !_disposed &&
+          !_portableBackupBusy &&
+          !_isStorageReadOnly &&
+          !_storageRetrying,
+      disposed: () => _disposed,
+      onChanged: () {
+        if (!_disposed) notifyListeners();
+      },
+    );
     _currentItem = _audioItems.isNotEmpty ? _audioItems.first : null;
     _playbackEventSubscription =
         _playbackRepository.events.listen(_handlePlaybackEvent);
@@ -158,27 +177,41 @@ class LumioAppState extends ChangeNotifier {
   SubtitleTimeline? _subtitleTimeline;
   Timer? _sleepTimer;
   Timer? _sleepFadeTimer;
-  List<MediaItem> _audioItems;
-  List<MediaItem> _videoItems;
-  List<Playlist> _playlists;
-  List<String> _queueIds = const <String>[];
+  final LibraryStore _libraryStore;
+  List<MediaItem> get _audioItems => _libraryStore.audio;
+  List<MediaItem> get _videoItems => _libraryStore.video;
+  final PlaylistStore _playlistsStore = PlaylistStore();
+  List<Playlist> get _playlists => _playlistsStore.value;
   List<String> _recentSearches = const <String>[];
   Set<String> _hiddenMediaIds = <String>{};
-  LumioSettings _settings = const LumioSettings();
+  final SettingsStore _settingsStore = SettingsStore();
+  LumioSettings get _settings => _settingsStore.value;
   AppSection _section = AppSection.home;
   MusicSort _musicSort = MusicSort.addedAt;
-  MediaItem? _currentItem;
-  String? _lastAudioItemId;
-  Duration _lastAudioPosition = Duration.zero;
-  bool _playbackNeedsReload = false;
-  bool _isPlaying = false;
+  final PlaybackStore _playbackStore = PlaybackStore();
+  MediaItem? get _currentItem => _playbackStore.currentItem;
+  set _currentItem(MediaItem? value) => _playbackStore.currentItem = value;
+  String? get _lastAudioItemId => _playbackStore.lastAudioItemId;
+  set _lastAudioItemId(String? value) => _playbackStore.lastAudioItemId = value;
+  Duration get _lastAudioPosition => _playbackStore.lastAudioPosition;
+  set _lastAudioPosition(Duration value) =>
+      _playbackStore.lastAudioPosition = value;
+  bool get _playbackNeedsReload => _playbackStore.needsReload;
+  set _playbackNeedsReload(bool value) => _playbackStore.needsReload = value;
+  bool get _isPlaying => _playbackStore.isPlaying;
+  set _isPlaying(bool value) => _playbackStore.isPlaying = value;
+  List<String> get _queueIds => _playbackStore.queueIds;
+  set _queueIds(List<String> value) => _playbackStore.queueIds = value;
   bool _shuffleEnabled = false;
   RepeatMode _repeatMode = RepeatMode.off;
   PlaybackView _playbackView = PlaybackView.artwork;
-  Duration _position = const Duration(minutes: 1, seconds: 12);
+  Duration get _position => _playbackStore.position;
+  set _position(Duration value) => _playbackStore.position = value;
   // 上一次从平台确认真实进度的时间。歌词与字幕高亮以它做本地插值，
   // 避免为了 10Hz 刷新而每秒十次往返平台通道。
-  DateTime? _positionSampledAt;
+  DateTime? get _positionSampledAt => _playbackStore.positionSampledAt;
+  set _positionSampledAt(DateTime? value) =>
+      _playbackStore.positionSampledAt = value;
   static const Duration _maxInterpolation = Duration(seconds: 2);
 
   /// 搜索历史保留条数。只记用户真正用过的词，不记录每次输入的中间状态。
@@ -228,6 +261,14 @@ class LumioAppState extends ChangeNotifier {
   String? _playbackError;
   int _playbackStartRevision = 0;
   String _backupStatusMessage = '播放列表和设置项会自动离线保存。';
+  Map<AppStoragePartition, AppStorageRead> _storageReads = const {};
+  bool _storageReady = false;
+  bool _storageRetrying = false;
+  bool _restoreWriteBlocked = false;
+  Future<void>? _storageWriteTail;
+  int _storageRevision = 0;
+  int _restoreRevision = 0;
+  final _restoreDeferredWrites = <AppStoragePartition>{};
   bool _isInPictureInPicture = false;
   double _playbackSpeed = 1.0;
   DateTime? _sleepTimerEndsAt;
@@ -237,10 +278,14 @@ class LumioAppState extends ChangeNotifier {
   final Set<String> _onlineEnhancementRequests = <String>{};
   int _coverRevision = 0;
   bool _mvDownloading = false;
-  final List<DownloadTask> _downloadTasks = <DownloadTask>[];
+  final DownloadTaskStore? _providedDownloadTaskStore;
+  late final DownloadManager _downloads;
+  Listenable get downloadProgress => _downloads.progress;
+  Listenable get downloadChanges => _downloads.changes;
+  Map<String, int> get _resumePositions => _playbackStore.resumePositions;
 
   /// 下载中心的任务列表（只读）。
-  List<DownloadTask> get downloadTasks => List.unmodifiable(_downloadTasks);
+  List<DownloadTask> get downloadTasks => _downloads.tasks;
   SleepTimerMode? _sleepTimerMode;
   int _sleepTimerSongs = 0;
   bool _sleepTimerFinishSong = false;
@@ -279,10 +324,6 @@ class LumioAppState extends ChangeNotifier {
   List<_SearchEntry>? _searchCacheIndex;
   List<MediaItem>? _searchCacheResult;
   // 按 id 的索引，同样在媒体库整块替换后重建。
-  Map<String, MediaItem>? _mediaByIdCache;
-  List<MediaItem>? _mediaByIdAudio;
-  List<MediaItem>? _mediaByIdVideo;
-
   List<MediaItem> get audioItems {
     final cached = _sortedAudioCache;
     if (cached != null &&
@@ -382,6 +423,13 @@ class LumioAppState extends ChangeNotifier {
 
   /// 定时关闭当前是否开启。
   bool get sleepTimerActive => _sleepTimerMode != null;
+  Object get sleepTimerState => (
+        _sleepTimerMode,
+        _sleepTimerEndsAt,
+        _sleepTimerSongs,
+        _sleepTimerFinishSong,
+        _sleepTimerWaitingForEnd,
+      );
 
   /// 定时关闭的说明文案，供设置页与播放页展示。
   String get sleepTimerLabel {
@@ -532,6 +580,7 @@ class LumioAppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _downloads.dispose();
     _aiClient?.close();
     _aiClient = null;
     _aiAdvisor = null;

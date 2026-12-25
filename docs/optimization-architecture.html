@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>忆光 Lumio · 目标架构：共享命令与局部订阅</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f5f5f5;
+      --ink: #2d3142;
+      --muted: #4f5d75;
+      --accent: #eb6c36;
+      --sans: 'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      --serif: 'Instrument Serif', 'Noto Serif SC', 'Songti SC', 'STSong', serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: var(--sans);
+    }
+    main { width: min(100%, 1160px); min-width: 0; padding: 32px 0 16px; }
+    header { padding: 0 4.1667%; }
+    p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.7; }
+    .eyebrow { font: 500 11px/1.5 'Geist Mono', ui-monospace, monospace; letter-spacing: .14em; }
+    h1 { margin: 8px 0; font: 400 clamp(24px, 3vw, 32px)/1.3 var(--serif); }
+    figure { margin: 8px 0 0; overflow-x: auto; }
+    svg { display: block; width: 100%; min-width: 960px; font-family: var(--sans); }
+    svg text { text-anchor: middle; fill: var(--ink); font-size: 12px; font-weight: 600; }
+    .note, .label, .legend text { fill: var(--muted); font-weight: 500; }
+    .surface { fill: rgba(79, 93, 117, .10); stroke: #7a8399; }
+    .gateway { fill: rgba(235, 108, 54, .08); stroke: var(--accent); stroke-width: 1.2; }
+    .state { fill: rgba(45, 49, 66, .05); stroke: var(--muted); }
+    .adapter { fill: white; stroke: var(--ink); }
+    .call, .event { fill: none; stroke: var(--muted); marker-end: url(#arrow); }
+    .call { stroke-width: 1.2; }
+    .event { stroke-width: 1; stroke-dasharray: 4 3; }
+    .legend text { text-anchor: start; }
+    @media print {
+      body { display: block; min-height: 0; print-color-adjust: exact; }
+      main { padding: 0; }
+      figure { overflow: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">LUMIO &nbsp; / &nbsp; TARGET ARCHITECTURE</p>
+      <h1>页面和智能体共用一个业务入口</h1>
+      <p>以重试任务为例：两种入口都要核对任务状态。开始执行后，进度只通知订阅它的组件，不刷新整个应用。</p>
+    </header>
+    <figure>
+      <svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img"
+           aria-labelledby="optimization-architecture-title optimization-architecture-desc">
+        <title id="optimization-architecture-title">忆光目标架构：共享命令与局部订阅</title>
+        <desc id="optimization-architecture-desc">页面和智能体共用命令校验与确认入口，业务模块分别维护状态并通过仓储访问平台；播放位置和下载进度沿独立订阅路径返回播放条和任务行。</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#eb6c36"/>
+          </marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+        </defs>
+        <rect width="960" height="600" fill="#f5f5f5"/>
+        <g class="call">
+          <path d="M176 100 V116 Q176 124 184 124 H224 Q232 124 232 132 V148"/>
+          <path d="M480 100 V116 Q480 124 472 124 H432 Q424 124 424 132 V148"/>
+          <path d="M328 228 V276"/>
+          <path d="M260 364 V388 Q260 396 252 396 H184 Q176 396 176 404 V428"/>
+          <path d="M480 364 V428"/>
+          <path d="M700 364 V388 Q700 396 708 396 H776 Q784 396 784 404 V428"/>
+        </g>
+        <g class="event">
+          <path d="M784 276 V228"/>
+          <path d="M784 148 V100"/>
+        </g>
+        <rect x="336" y="244" width="64" height="16" rx="2" fill="#f5f5f5"/>
+        <text class="label" x="368" y="256">执行命令</text>
+        <rect x="792" y="244" width="64" height="16" rx="2" fill="#f5f5f5"/>
+        <text class="label" x="824" y="256">发布变更</text>
+        <g>
+          <rect class="surface" x="40" y="28" width="272" height="72" rx="6"/>
+          <text x="176" y="60">页面操作</text>
+          <text class="note" x="176" y="80">用户选择任务并点击重试</text>
+          <rect class="surface" x="344" y="28" width="272" height="72" rx="6"/>
+          <text x="480" y="60">智能体意图</text>
+          <text class="note" x="480" y="80">模型优先，限定条件下才使用本地规则</text>
+          <rect class="surface" x="648" y="28" width="272" height="72" rx="6"/>
+          <text x="784" y="60">播放条与下载任务行</text>
+          <text class="note" x="784" y="80">只刷新对应组件</text>
+        </g>
+        <g>
+          <rect class="gateway" x="40" y="148" width="576" height="80" rx="6"/>
+          <text x="328" y="184">共享命令入口</text>
+          <text class="note" x="328" y="204">检查白名单、参数和权限 · 按风险确认 · 执行前复核目标与状态</text>
+          <rect class="state" x="648" y="148" width="272" height="80" rx="6"/>
+          <text x="784" y="184">按媒体或任务 ID 订阅</text>
+          <text class="note" x="784" y="204">合并进度更新，立即通知最终结果</text>
+        </g>
+        <g>
+          <rect class="state" x="40" y="276" width="880" height="88" rx="6"/>
+          <text x="480" y="316">业务模块各自维护状态，每份数据只有一个写入者</text>
+          <text class="note" x="480" y="340">播放与队列　 /　 媒体库与歌单　 /　 下载任务　 /　 设置　 /　 歌词与字幕</text>
+        </g>
+        <g>
+          <rect class="adapter" x="40" y="428" width="272" height="80" rx="6"/>
+          <text x="176" y="464">播放接口</text>
+          <text class="note" x="176" y="484">原生播放器与系统媒体控制</text>
+          <rect class="adapter" x="344" y="428" width="272" height="80" rx="6"/>
+          <text x="480" y="464">媒体与下载接口</text>
+          <text class="note" x="480" y="484">媒体访问、扫描与任务执行</text>
+          <rect class="adapter" x="648" y="428" width="272" height="80" rx="6"/>
+          <text x="784" y="464">存储与备份接口</text>
+          <text class="note" x="784" y="484">本机分区、任务记录与跨端文件</text>
+        </g>
+        <g class="legend">
+          <line x1="40" y1="544" x2="920" y2="544" stroke="rgba(45,49,66,.12)" stroke-width=".8"/>
+          <path class="call" d="M40 572 H80"/>
+          <text x="92" y="576">业务调用</text>
+          <path class="event" d="M200 572 H240"/>
+          <text x="252" y="576">局部通知</text>
+          <rect class="surface" x="360" y="564" width="20" height="16" rx="4"/>
+          <text x="392" y="576">交互层</text>
+          <rect class="gateway" x="496" y="564" width="20" height="16" rx="4"/>
+          <text x="528" y="576">共享入口</text>
+          <rect class="state" x="648" y="564" width="20" height="16" rx="4"/>
+          <text x="680" y="576">状态与订阅</text>
+          <rect class="adapter" x="808" y="564" width="20" height="16" rx="4"/>
+          <text x="840" y="576">平台适配</text>
+        </g>
+      </svg>
+    </figure>
+  </main>
+</body>
+</html>

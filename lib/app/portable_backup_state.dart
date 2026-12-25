@@ -7,6 +7,13 @@ extension PortableBackupState on LumioAppState {
   void _beginPortableBackup() {
     final transfer = _deviceTransfer;
     if (_portableBackupBusy ||
+        !_storageReady ||
+        _storageRetrying ||
+        _isScanningLibrary ||
+        _isDeletingSongFile ||
+        _mvDownloading ||
+        _downloads.hasUnwinding ||
+        _downloads.hasRunning ||
         lyricLibraryBusy ||
         _isUpdatingMediaSources ||
         transfer?.preparing == true ||
@@ -17,6 +24,7 @@ extension PortableBackupState on LumioAppState {
       throw StateError('请先完成扫描、歌词保存或设备互传，并关闭共享和连接。');
     }
     _portableBackupBusy = true;
+    _restoreRevision = _storageRevision;
     _lyricLibraryBusy = true;
     _notifyTransferLibrary();
   }
@@ -24,8 +32,10 @@ extension PortableBackupState on LumioAppState {
   void endPortableBackup() {
     _portableBackupBusy = false;
     _lyricLibraryBusy = false;
+    final deferred = Set<AppStoragePartition>.of(_restoreDeferredWrites);
+    _restoreDeferredWrites.clear();
     if (!_disposed) {
-      _saveState(partitions: LumioAppState._allStoragePartitions);
+      if (deferred.isNotEmpty) _saveState(partitions: deferred);
       _notifyTransferLibrary();
     }
   }
@@ -45,7 +55,11 @@ extension PortableBackupState on LumioAppState {
   }
 
   Future<Map<String, Object?>> _portableSnapshot() async {
-    final items = [..._audioItems, ..._videoItems];
+    if (_isStorageReadOnly) throw StateError('本地状态尚不可完整读取，未创建备份。');
+    final audio = List<MediaItem>.of(_audioItems);
+    final video = List<MediaItem>.of(_videoItems);
+    final items = [...audio, ...video];
+    final snapshot = _snapshotState(encodeMedia: false);
     final hashes = {
       ..._receivedFingerprints,
       ...await LyricPackageRepository().fingerprints(
@@ -57,16 +71,16 @@ extension PortableBackupState on LumioAppState {
               .toList(),
           includeVideo: true)
     };
-    for (final item in items) {
-      _replaceItem(item.copyWith(backupIdentity: {
-        'key': portableKey(item),
-        'fileName':
-            item.backupIdentity['fileName'] ?? item.path.split('/').last,
-        'fingerprint':
-            hashes[item.path] ?? item.backupIdentity['fingerprint'] ?? '',
-      }));
-    }
-    final snapshot = _snapshotState();
+    Map<String, Object?> encode(MediaItem item) =>
+        item.copyWith(backupIdentity: {
+          'key': portableKey(item),
+          'fileName':
+              item.backupIdentity['fileName'] ?? item.path.split('/').last,
+          'fingerprint':
+              hashes[item.path] ?? item.backupIdentity['fingerprint'] ?? '',
+        }).toJson();
+    snapshot['audioItems'] = audio.map(encode).toList();
+    snapshot['videoItems'] = video.map(encode).toList();
     if (platformCapabilities.supportsSubtitleEditing) {
       snapshot['subtitleProjects'] =
           await SubtitleWorkbenchRepository().snapshot();
@@ -156,12 +170,14 @@ extension PortableBackupState on LumioAppState {
       if (preview.metadataOnly) {
         // 旧版跨端备份可能携带进度，恢复时只采用接收端的播放位置。
         _recordPosition();
-        for (final raw in [
-          ...snapshot['audioItems'] as List,
-          ...snapshot['videoItems'] as List
-        ]) {
-          (raw as Map).remove('lastPositionMs');
-        }
+        final incoming = <String, List<MediaItem>>{
+          for (final key in ['audioItems', 'videoItems'])
+            key: (snapshot[key] as List)
+                .map((raw) => MediaItem.fromJson(
+                    Map<String, Object?>.from(raw as Map)
+                      ..remove('lastPositionMs')))
+                .toList(),
+        };
         final local = [..._audioItems, ..._videoItems];
         final hashes = {
           ..._receivedFingerprints,
@@ -172,32 +188,34 @@ extension PortableBackupState on LumioAppState {
                   .toList(),
               includeVideo: true)
         };
-        final pending = [
-          ...snapshot['audioItems'] as List,
-          ...snapshot['videoItems'] as List
-        ]
-            .map((raw) =>
-                MediaItem.fromJson(Map<String, Object?>.from(raw as Map)))
-            .toList();
+        final pending = incoming.values.expand((items) => items).toList();
         final matches = matchPortableMedia(pending, local, hashes);
-        final remap = <String, String>{};
+        final remap = {
+          for (final match in matches.entries) match.key: match.value.id
+        };
+        final links = portableMvLinks(pending, remap);
+        final pathRemap = <String, String>{};
         for (final key in ['audioItems', 'videoItems']) {
-          snapshot[key] = (snapshot[key] as List).map((raw) {
-            final saved =
-                MediaItem.fromJson(Map<String, Object?>.from(raw as Map));
+          snapshot[key] = incoming[key]!.map((saved) {
             final match = matches[saved.id];
-            if (match == null) return saved.toJson();
-            remap[saved.id] = match.id;
-            return bindPortableMedia(saved, match).toJson();
+            if (match != null) pathRemap[saved.path] = match.path;
+            return withPortableMvLink(
+              match == null ? saved : bindPortableMedia(saved, match),
+              links[saved.id],
+            ).toJson();
           }).toList();
         }
-        _remapSnapshot(snapshot, remap);
-        final positions = {
-          for (final item in local) item.id: item.lastPosition.inMilliseconds
-        };
-        snapshot['positionMs'] = positions[snapshot['currentItemId']] ?? 0;
+        remapPortableCollections(snapshot, remap);
+        _remapSubtitleSources(
+            snapshot['subtitleProjects'] as List? ?? [], pathRemap);
+        int localPosition(Object? id) {
+          final item = id is String ? _findItem(id) : null;
+          return item == null ? 0 : resumePositionFor(item).inMilliseconds;
+        }
+
+        snapshot['positionMs'] = localPosition(snapshot['currentItemId']);
         snapshot['lastAudioPositionMs'] =
-            positions[snapshot['lastAudioItemId']] ?? 0;
+            localPosition(snapshot['lastAudioItemId']);
         // Physical received files belong to this device, even after replacing metadata.
         final index = _transferIndexSnapshot();
         final restored = {
@@ -211,6 +229,14 @@ extension PortableBackupState on LumioAppState {
             .map((raw) => restored[(raw as Map)['id']] ?? raw)
             .toList();
         snapshot['receivedMedia'] = index;
+        final localResumeIds = {
+          ...matches.values.map((item) => item.id),
+          ..._receivedMedia.keys
+        };
+        snapshot['resumePositionsMs'] = {
+          for (final entry in _resumePositions.entries)
+            if (localResumeIds.contains(entry.key)) entry.key: entry.value,
+        };
         for (final key in ['audioItems', 'videoItems']) {
           final list = snapshot[key] as List;
           final ids = list.map((raw) => (raw as Map)['id']).toSet();
@@ -221,9 +247,30 @@ extension PortableBackupState on LumioAppState {
             }
           }
         }
-        final settings = snapshot['settings'] as Map;
+        final settings = backupSettings(snapshot['settings']);
         settings['includedFolders'] = _settings.includedFolders;
         settings['excludedFolders'] = _settings.excludedFolders;
+        snapshot['settings'] = settings;
+      } else {
+        final media = [
+          for (final key in ['audioItems', 'videoItems'])
+            ...(snapshot[key] as List).map((raw) =>
+                MediaItem.fromJson(Map<String, Object?>.from(raw as Map)))
+        ];
+        final links = portableMvLinks(media, const {});
+        for (final key in ['audioItems', 'videoItems']) {
+          snapshot[key] = (snapshot[key] as List).map((raw) {
+            final item =
+                MediaItem.fromJson(Map<String, Object?>.from(raw as Map));
+            return withPortableMvLink(item, links[item.id]).toJson();
+          }).toList();
+        }
+        final index = snapshot['receivedMedia'] as Map;
+        index['items'] = (index['items'] as List).map((raw) {
+          final item =
+              MediaItem.fromJson(Map<String, Object?>.from(raw as Map));
+          return withPortableMvLink(item, links[item.id]).toJson();
+        }).toList();
       }
       void rebase(Map raw) {
         final path = raw['path'];
@@ -262,26 +309,17 @@ extension PortableBackupState on LumioAppState {
       snapshot['abLoopStartMs'] = null;
       snapshot['abLoopEndMs'] = null;
       snapshot['portableRestorePending'] = true;
-      ++_playbackEpoch;
-      _interruptionController.cancelPendingResume();
-      _playbackNeedsReload = true;
-      _stopPositionTimer();
-      await _playbackRepository.stop();
-      _isPlaying = false;
-      await PortableBackupRepository().commit(snapshot);
-      committed = true;
-      _videoTextureId = null;
-      _videoAspectRatio = null;
-      _playbackError = null;
-      _applyPersistedState(snapshot);
+      _validateRestoreCandidate(snapshot);
+      snapshot['settings'] =
+          restoredBackupSettings(snapshot['settings'], _settings);
+      await _commitRestoredState(snapshot, _restoreRevision,
+          portable: true, onCommitted: () => committed = true);
       _lyricFingerprints.clear();
       _lyricFingerprints.addAll(_receivedFingerprints);
       _section = AppSection.settings;
-      lyricChanges.value++;
-      subtitleChanges.value++;
       _backupStatusMessage = snapshot['backupStatusMessage'] as String;
     } finally {
-      if (!committed) {
+      if (!committed && !_restoreWriteBlocked) {
         for (final file in created) {
           if (await file.exists()) await file.delete();
         }
@@ -289,78 +327,103 @@ extension PortableBackupState on LumioAppState {
     }
   }
 
-  void _remapSnapshot(
-      Map<String, Object?> snapshot, Map<String, String> remap) {
-    String id(String value) => remap[value] ?? value;
-    for (final raw in snapshot['playlists'] as List) {
-      (raw as Map)['mediaIds'] =
-          (raw['mediaIds'] as List).cast<String>().map(id).toList();
-    }
-    for (final key in ['queueIds', 'hiddenMediaIds']) {
-      snapshot[key] =
-          (snapshot[key] as List? ?? []).cast<String>().map(id).toList();
-    }
-    for (final key in ['currentItemId', 'lastAudioItemId']) {
-      if (snapshot[key] is String) snapshot[key] = id(snapshot[key] as String);
+  void _remapSubtitleSources(List projects, Map<String, String> paths) {
+    for (final project in projects.whereType<Map>()) {
+      final source = project['source'] as Map?;
+      final path = paths[source?['path']];
+      if (path != null) source!['path'] = path;
     }
   }
 
   void _associatePortableItems(List<MediaItem> scanned) {
     final pending = [..._audioItems, ..._videoItems];
-    final matches = matchPortableMedia(pending, scanned, _lyricFingerprints);
+    final boundIds = {
+      for (final item in pending)
+        if (item.sourceId != portableMediaSource &&
+            item.backupIdentity['key'] != null)
+          item.id,
+    };
+    final matches = matchPortableMedia(
+        pending,
+        scanned.where((item) => !boundIds.contains(item.id)).toList(),
+        _lyricFingerprints);
     if (matches.isEmpty) return;
     final remap = {for (final e in matches.entries) e.key: e.value.id};
-    final snapshot = _snapshotState();
-    _remapSnapshot(snapshot, remap);
-    _playlists = (snapshot['playlists'] as List)
-        .map((e) => Playlist.fromJson(Map<String, Object?>.from(e as Map)))
-        .toList();
-    _queueIds = (snapshot['queueIds'] as List).cast<String>();
-    _hiddenMediaIds =
-        (snapshot['hiddenMediaIds'] as List).cast<String>().toSet();
-    if (_lastAudioItemId != null)
-      _lastAudioItemId = remap[_lastAudioItemId] ?? _lastAudioItemId;
-    for (final saved in pending) {
+    final links = portableMvLinks(pending, remap);
+    final matchedIds = remap.values.toSet();
+    _remapLiveCollections(remap);
+    final paths = <String, String>{};
+    MediaItem bind(MediaItem saved) {
       final local = matches[saved.id];
-      if (local == null) continue;
-      final bound = bindPortableMedia(saved, local);
-      _audioItems = _audioItems
-          .where((e) => e.id != local.id)
-          .map((e) => e.id == saved.id ? bound : e)
-          .toList();
-      _videoItems = _videoItems
-          .where((e) => e.id != local.id)
-          .map((e) => e.id == saved.id ? bound : e)
-          .toList();
-      if (_receivedMedia.containsKey(local.id))
-        _receivedMedia[local.id] = bound;
+      final bound = withPortableMvLink(
+          local == null ? saved : bindPortableMedia(saved, local),
+          links[saved.id]);
+      if (local != null) paths[saved.path] = local.path;
+      if (_receivedMedia.containsKey(bound.id))
+        _receivedMedia[bound.id] = bound;
       if (_currentItem?.id == saved.id) _currentItem = bound;
-      for (final project in _portableSubtitleProjects.whereType<Map>()) {
-        final source = project['source'] as Map?;
-        if (source?['path'] == saved.path) source!['path'] = bound.path;
+      return bound;
+    }
+
+    _libraryStore.replaceAudio(_audioItems
+        .where((item) => !matchedIds.contains(item.id))
+        .map(bind)
+        .toList());
+    _libraryStore.replaceVideo(_videoItems
+        .where((item) => !matchedIds.contains(item.id))
+        .map(bind)
+        .toList());
+    _remapSubtitleSources(_portableSubtitleProjects, paths);
+    _savePlaylists();
+  }
+
+  void _remapPortableReferences(
+      Iterable<MediaItem> scanned, Map<String, MediaItem> previousByPath) {
+    final remap = <String, String>{
+      for (final item in scanned)
+        if (previousByPath[item.path] case final previous?
+            when previous.id != item.id)
+          previous.id: item.id,
+    };
+    if (remap.isEmpty) return;
+    if (_currentItem?.kind == MediaKind.audio) {
+      _lastAudioItemId = _currentItem!.id;
+    }
+    _remapLiveCollections(remap);
+    final links = portableMvLinks([..._audioItems, ..._videoItems], remap);
+    MediaItem update(MediaItem item) {
+      final updated = withPortableMvLink(item, links[item.id]);
+      if (_receivedMedia.containsKey(item.id))
+        _receivedMedia[item.id] = updated;
+      return updated;
+    }
+
+    MediaItem updateIndexed(MediaItem item) {
+      final updated = update(item);
+      if (identical(previousByPath[item.path], item)) {
+        previousByPath[item.path] = updated;
       }
+      return updated;
+    }
+
+    _libraryStore.replaceAudio(_audioItems.map(updateIndexed).toList());
+    _libraryStore.replaceVideo(_videoItems.map(updateIndexed).toList());
+    final current = _currentItem;
+    if (current != null) {
+      _currentItem = update(current).copyWith(id: remap[current.id]);
     }
     _savePlaylists();
   }
 
-  void _remapPortableReferences(List<MediaItem> scanned) {
-    final previousByPath = {
-      for (final item in [..._audioItems, ..._videoItems]) item.path: item.id
-    };
-    final remap = <String, String>{
-      for (final item in scanned)
-        if (previousByPath.containsKey(item.path))
-          previousByPath[item.path]!: item.id,
-    };
-    String id(String old) => remap[old] ?? old;
-    _playlists = _playlists
-        .map((p) => p.copyWith(mediaIds: p.mediaIds.map(id).toList()))
-        .toList();
+  void _remapLiveCollections(Map<String, String> remap) {
+    String id(String value) => remap[value] ?? value;
+    _playlistsStore.replace(_playlists.map((playlist) {
+      if (!playlist.mediaIds.any(remap.containsKey)) return playlist;
+      return playlist.copyWith(mediaIds: playlist.mediaIds.map(id).toList());
+    }).toList());
     _queueIds = _queueIds.map(id).toList();
     _hiddenMediaIds = _hiddenMediaIds.map(id).toSet();
-    if (_lastAudioItemId != null) _lastAudioItemId = id(_lastAudioItemId!);
-    if (_currentItem != null)
-      _currentItem = _currentItem!.copyWith(id: id(_currentItem!.id));
-    if (remap.isNotEmpty) _savePlaylists();
+    _lastAudioItemId = remap[_lastAudioItemId] ?? _lastAudioItemId;
+    _remapResumePositions(remap);
   }
 }

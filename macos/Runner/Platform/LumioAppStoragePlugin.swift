@@ -24,10 +24,6 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
     super.init()
     try? recoverPortableCommit()
     try? FileManager.default.createDirectory(
-      at: stateDirectory,
-      withIntermediateDirectories: true
-    )
-    try? FileManager.default.createDirectory(
       at: backupDirectory,
       withIntermediateDirectories: true
     )
@@ -126,11 +122,11 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
           self.finish(result, value: self.storageError(error))
         }
       }
-    case "commit":
+    case "commit", "commitRestore":
       guard let state = (call.arguments as? [String: Any])?["state"] as? [String: Any] else {
         result(invalidArguments("备份状态无效。")); return
       }
-      guard MainActor.assumeIsolated({ LumioMacOSPlugins.subtitleWorkbench?.canRestoreBackup != false }) else {
+      guard state["subtitleProjects"] == nil || MainActor.assumeIsolated({ LumioMacOSPlugins.subtitleWorkbench?.canRestoreBackup != false }) else {
         result(invalidArguments("请关闭字幕工作台并等待字幕导出结束，再导入备份。")); return
       }
       queue.async { [weak self] in
@@ -171,7 +167,25 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
         return
       }
       queue.async { [weak self] in
-        self?.finish(result, value: self?.loadJSON(from: self?.partitionURL(partition)))
+        guard let self else { return }
+        do {
+          try self.recoverPortableCommit()
+        } catch {
+          self.finish(result, value: self.storageError(error))
+          return
+        }
+        do {
+          let data = try Data(contentsOf: self.partitionURL(partition))
+          guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            self.finish(result, value: FlutterError(code: "malformed", message: "应用分区不是有效的 JSON 对象。", details: nil))
+            return
+          }
+          self.finish(result, value: LumioMetadataRepair.library(object))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+          self.finish(result, value: nil)
+        } catch {
+          self.finish(result, value: self.storageError(error))
+        }
       }
     case "savePartition":
       guard let arguments = call.arguments as? [String: Any],
@@ -183,6 +197,8 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
       queue.async { [weak self] in
         do {
           guard let self else { return }
+          try self.recoverPortableCommit()
+          try FileManager.default.createDirectory(at: self.stateDirectory, withIntermediateDirectories: true)
           try self.writeJSON(value, to: self.partitionURL(partition))
           self.finish(result, value: nil)
         } catch {
@@ -209,7 +225,15 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
     case "restoreLatestBackup":
       queue.async { [weak self] in
         guard let self else { return }
-        self.finish(result, value: self.latestBackupURL().flatMap(self.loadJSON(from:)))
+        guard let url = self.latestBackupURL() else { self.finish(result, value: nil); return }
+        do {
+          let data = try Data(contentsOf: url)
+          guard data.count <= 256 * 1024 * 1024,
+                let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CocoaError(.fileReadCorruptFile)
+          }
+          self.finish(result, value: LumioMetadataRepair.library(object))
+        } catch { self.finish(result, value: self.storageError(error)) }
       }
     case "latestBackup":
       queue.async { [weak self] in
@@ -246,11 +270,23 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
     LumioPaths.applicationSupportDirectory.appendingPathComponent("portable_commit", isDirectory: true)
   }
 
+  private struct CommitRollbackFailure: Error {}
+
+  private func discardCompletedCommit() throws {
+    let manager = FileManager.default
+    let discarded = commitRoot.deletingLastPathComponent()
+      .appendingPathComponent("portable_commit_done", isDirectory: true)
+    if manager.fileExists(atPath: discarded.path) { try manager.removeItem(at: discarded) }
+    // Remove the journal from recovery as a unit before deleting its contents.
+    try manager.moveItem(at: commitRoot, to: discarded)
+    try? manager.removeItem(at: discarded)
+  }
+
   private func recoverPortableCommit() throws {
     let manager = FileManager.default
     guard manager.fileExists(atPath: commitRoot.path) else { return }
     if manager.fileExists(atPath: commitRoot.appendingPathComponent("completed").path) {
-      try manager.removeItem(at: commitRoot)
+      try discardCompletedCommit()
       return
     }
     for name in ["state", "subtitle_projects"] {
@@ -269,7 +305,7 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
 
   private func commitPortableState(_ value: [String: Any]) throws {
     let manager = FileManager.default
-    try recoverPortableCommit()
+    do { try recoverPortableCommit() } catch { throw CommitRollbackFailure() }
     try manager.createDirectory(at: commitRoot, withIntermediateDirectories: false)
     do {
       let libraryKeys: Set<String> = ["schemaVersion", "audioItems", "videoItems", "receivedMedia", "lyricLibrary", "lyricLibraryUndo"]
@@ -277,19 +313,22 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
       let stagedState = commitRoot.appendingPathComponent("new-state")
       let stagedProjects = commitRoot.appendingPathComponent("new-subtitle_projects")
       try manager.createDirectory(at: stagedState, withIntermediateDirectories: false)
-      try manager.createDirectory(at: stagedProjects, withIntermediateDirectories: false)
       try writeJSON(value.filter { libraryKeys.contains($0.key) }, to: stagedState.appendingPathComponent("library.json"))
       try writeJSON(value.filter { $0.key == "schemaVersion" || $0.key == "playlists" }, to: stagedState.appendingPathComponent("playlists.json"))
       try writeJSON(value.filter { !excluded.contains($0.key) || $0.key == "schemaVersion" }, to: stagedState.appendingPathComponent("session.json"))
-      let projects = value["subtitleProjects"] as? [[String: Any]] ?? []
-      guard projects.count <= 200 else { throw CocoaError(.fileReadCorruptFile) }
-      var ids: Set<String> = []
-      for project in projects {
-        guard let id = project["id"] as? String, UUID(uuidString: id) != nil, ids.insert(id).inserted,
-              project["schemaVersion"] as? Int == 1 else { throw CocoaError(.fileReadCorruptFile) }
-        try writeJSON(project, to: stagedProjects.appendingPathComponent("\(id).json"))
+      var directories = ["state"]
+      if let rawProjects = value["subtitleProjects"] {
+        guard let projects = rawProjects as? [[String: Any]], projects.count <= 200 else { throw CocoaError(.fileReadCorruptFile) }
+        try manager.createDirectory(at: stagedProjects, withIntermediateDirectories: false)
+        var ids: Set<String> = []
+        for project in projects {
+          guard let id = project["id"] as? String, UUID(uuidString: id) != nil, ids.insert(id.lowercased()).inserted,
+                project["schemaVersion"] as? Int == 1 else { throw CocoaError(.fileReadCorruptFile) }
+          try writeJSON(project, to: stagedProjects.appendingPathComponent("\(id).json"))
+        }
+        directories.append("subtitle_projects")
       }
-      for name in ["state", "subtitle_projects"] {
+      for name in directories {
         let target = LumioPaths.applicationSupportDirectory.appendingPathComponent(name)
         if manager.fileExists(atPath: target.path) {
           try manager.moveItem(at: target, to: commitRoot.appendingPathComponent("old-\(name)"))
@@ -300,8 +339,12 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
       }
       // A completed marker distinguishes committed state from an interrupted swap.
       try Data().write(to: commitRoot.appendingPathComponent("completed"), options: .atomic)
-    } catch { try recoverPortableCommit(); throw error }
-    try? manager.removeItem(at: commitRoot)
+    } catch {
+      let commitError = error
+      do { try recoverPortableCommit() } catch { throw CommitRollbackFailure() }
+      throw commitError
+    }
+    try? discardCompletedCommit()
   }
 
   private func partitionURL(_ partition: String) -> URL {
@@ -357,6 +400,9 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
   }
 
   private func storageError(_ error: Error) -> FlutterError {
-    FlutterError(code: "storageError", message: error.localizedDescription, details: nil)
+    if error is CommitRollbackFailure {
+      return FlutterError(code: "rollbackFailed", message: "无法回退上一次恢复。", details: nil)
+    }
+    return FlutterError(code: "storageError", message: error.localizedDescription, details: nil)
   }
 }

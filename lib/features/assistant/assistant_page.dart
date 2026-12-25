@@ -81,6 +81,9 @@ class _AssistantPageState extends State<AssistantPage> {
   final _attachments = <PickedAttachment>[];
   String? _attachmentStatus;
   bool _thinking = false;
+  bool _submitting = false;
+  int _turn = 0;
+  bool _activeTurn(int turn) => mounted && _turn == turn;
   final _history = const AssistantHistoryStore();
   List<AssistantMessageRecord> _previousSession = const [];
 
@@ -170,6 +173,8 @@ class _AssistantPageState extends State<AssistantPage> {
 
   @override
   void dispose() {
+    _turn++;
+    _session.invalidatePending();
     _input.dispose();
     _focus.dispose();
     _scroll.dispose();
@@ -178,8 +183,10 @@ class _AssistantPageState extends State<AssistantPage> {
 
   void _recordReply(AgentReply reply) {
     if (_reply case final previous?) {
-      _messages.add(
-          (text: previous.plan?.summary ?? previous.text, fromUser: false));
+      _messages.add((
+        text: previous.confirmationSummary ?? previous.text,
+        fromUser: false
+      ));
     }
     _reply = reply;
     if (_messages.length > 40) {
@@ -206,96 +213,88 @@ class _AssistantPageState extends State<AssistantPage> {
 
   /// 任何一步失败都要给用户一句话，不能点了没反应。
   Future<void> _guardSubmit(String text) async {
+    if (_submitting) return;
+    if (text.trim().isEmpty && _attachments.isEmpty) return;
+    final turn = ++_turn;
+    _submitting = true;
     try {
-      await _submit(text);
+      await _submit(text, turn);
     } on Object catch (error) {
-      if (!mounted) return;
+      if (!_activeTurn(turn)) return;
       _setThinking(false);
-      _appendMessage('处理这条指令时出错：$error');
+      _appendMessage('处理这条指令时出错：${_describeError(error)}');
+    } finally {
+      if (_activeTurn(turn)) _submitting = false;
     }
   }
 
-  Future<void> _submit(String text) async {
-    // 上一轮还在等模型时不允许再次提交，否则同一句话会触发多次模型调用。
-    if (_thinking) return;
+  Future<void> _submit(String text, int turn) async {
     // 主动收键盘：软键盘不挡回复，也避免它自己收起时再动一次布局。
     _focus.unfocus();
     final request = text.trim();
     if (request.isEmpty && _attachments.isEmpty) return;
-    if (_attachments.isNotEmpty && await _handleAttachments(request)) return;
-    if (request.isEmpty) return;
+    _session.invalidatePending();
+    if (_attachments.isNotEmpty && await _handleAttachments(request, turn))
+      return;
+    if (!_activeTurn(turn) || request.isEmpty) return;
     // 先交给模型：理解不了再退回关键词分支。
     final client = widget.state.aiClient;
     if (client != null) {
       _setThinking(true);
       // 发送后立即清空，避免输入框还留着文字让人以为没发出去。
       _input.clear();
-      AgentReply? aiReply;
+      AgentModelResult result;
       try {
-        aiReply = await _session.runAi(request, client);
+        result = await _session.runAi(request, client);
       } finally {
         // 模型层抛异常时也要收起等待状态，不能让按钮一直卡在「正在处理」。
-        if (mounted) _setThinking(false);
+        if (_activeTurn(turn)) _setThinking(false);
       }
-      if (!mounted) return;
-      if (aiReply != null) {
-        await _commitReply(request, aiReply);
+      if (!_activeTurn(turn)) return;
+      if (result case AgentModelReply(:final reply)) {
+        await _commitReply(request, reply);
         return;
       }
     }
     final deviceReply = await _session.searchDeviceFiles(request);
-    if (!mounted) return;
+    if (!_activeTurn(turn)) return;
     if (deviceReply != null) {
       _appendLocalReply(request, deviceReply);
       return;
     }
     final scriptReply = await _session.convertLyricsScript(request);
-    if (!mounted) return;
+    if (!_activeTurn(turn)) return;
     if (scriptReply != null) {
       _appendLocalReply(request, scriptReply);
       return;
     }
     final timerReply = await _session.sleepTimer(request);
-    if (!mounted) return;
+    if (!_activeTurn(turn)) return;
     if (timerReply != null) {
       _appendLocalReply(request, timerReply);
       return;
     }
     final appUpdateReply = await _session.upgradeApp(request);
-    if (!mounted) return;
+    if (!_activeTurn(turn)) return;
     if (appUpdateReply != null) {
       _appendLocalReply(request, appUpdateReply);
       return;
     }
     final versionReply = await _session.currentVersion(request);
-    if (!mounted) return;
+    if (!_activeTurn(turn)) return;
     if (versionReply != null) {
       _appendLocalReply(request, versionReply);
       return;
     }
     final coverReply = await _session.changeCover(request);
-    if (!mounted) return;
+    if (!_activeTurn(turn)) return;
     if (coverReply != null) {
       _appendLocalReply(request, coverReply);
       return;
     }
     final batchSongs = _session.batchMvSongs(request);
     if (batchSongs != null) {
-      setState(() {
-        _messages.add((text: request, fromUser: true));
-        _input.clear();
-        _reply = null;
-      });
-      _persistHistory();
-      _scrollToLatest();
-      if (batchSongs.isEmpty) {
-        _appendMessage('这些歌都已经有 MV 了。');
-        return;
-      }
-      final summary =
-          await _session.runBatchMv(batchSongs, onProgress: _appendMessage);
-      if (!mounted) return;
-      _appendMessage(summary);
+      await _commitReply(request, _session.previewBatchMv(batchSongs));
       return;
     }
     final backReply = _session.backToSong(request);
@@ -304,13 +303,13 @@ class _AssistantPageState extends State<AssistantPage> {
       return;
     }
     final upgradeReply = await _session.upgradeMv(request);
-    if (!mounted) return;
+    if (!_activeTurn(turn)) return;
     if (upgradeReply != null) {
       _appendLocalReply(request, upgradeReply);
       return;
     }
     final downloadMvReply = await _session.downloadMv(request);
-    if (!mounted) return;
+    if (!_activeTurn(turn)) return;
     if (downloadMvReply != null) {
       _appendLocalReply(request, downloadMvReply);
       return;
@@ -321,23 +320,21 @@ class _AssistantPageState extends State<AssistantPage> {
       return;
     }
     final mvReply = await _session.findMv(request);
-    if (!mounted) return;
+    if (!_activeTurn(turn)) return;
     if (mvReply != null) {
       _appendLocalReply(request, mvReply);
       return;
     }
     final calibrateReply = await _session.calibrateLyrics(request);
+    if (!_activeTurn(turn)) return;
     if (calibrateReply != null) {
-      _appendLocalReply(request, calibrateReply);
-      if (calibrateReply.sideAction case final side?) {
-        await _runSideAction(side);
-      }
+      await _commitReply(request, calibrateReply);
       return;
     }
     final reply = _session.submit(request);
-    if (!mounted) return;
+    if (!_activeTurn(turn)) return;
     await _commitReply(request, reply);
-    if (!mounted) return;
+    if (!_activeTurn(turn)) return;
     if (client == null && reply.text.startsWith('暂不支持')) {
       _appendMessage('当前没有接入大模型，只能用固定句式。到「设置 → 智能辅助」配置模型后，'
           '可以说得更随意，例如「把这首歌的 MV 换成更清晰的」。');
@@ -380,7 +377,7 @@ class _AssistantPageState extends State<AssistantPage> {
 
   /// 执行助手解析出的一次性动作：打开榜单、在线下载。
   /// 处理输入框里的附件：图片设封面或问模型，歌词应用到当前歌曲，媒体入库。
-  Future<bool> _handleAttachments(String request) async {
+  Future<bool> _handleAttachments(String request, int turn) async {
     final state = widget.state;
     final attachments = List<PickedAttachment>.of(_attachments);
     final lines = <String>[];
@@ -389,6 +386,7 @@ class _AssistantPageState extends State<AssistantPage> {
     setState(() => _attachmentStatus = '正在处理附件…');
     try {
       for (final attachment in attachments) {
+        if (!_activeTurn(turn)) return true;
         if (attachment.error case final error?) {
           lines.add('${attachment.name}：$error');
           continue;
@@ -450,6 +448,7 @@ class _AssistantPageState extends State<AssistantPage> {
           lines.add('未接入模型，图片暂时只能设为封面：可以说「用这张图做封面」。');
         } else {
           for (final image in images) {
+            if (!_activeTurn(turn)) return true;
             final answer = await client.describeImage(
               request.isEmpty ? '请描述这张图片，并说明它和音乐是否有关。' : request,
               image.bytes!,
@@ -460,9 +459,9 @@ class _AssistantPageState extends State<AssistantPage> {
         }
       }
     } finally {
-      if (mounted) setState(() => _attachmentStatus = null);
+      if (_activeTurn(turn)) setState(() => _attachmentStatus = null);
     }
-    if (!mounted) return true;
+    if (!_activeTurn(turn)) return true;
     setState(() {
       _messages
           .add((text: request.isEmpty ? '（上传了附件）' : request, fromUser: true));
@@ -568,29 +567,10 @@ class _AssistantPageState extends State<AssistantPage> {
         // 校正面板针对当前播放的歌曲，指向别的歌时先切过去。
         if (state.currentItem?.id != item.id) state.play(item);
         await showLyricCalibration(context, state);
-      case AgentToolCall(:final tool, :final args):
-        final reply =
-            await _session.runTool(tool, args, onProgress: _appendMessage);
-        if (!mounted) return;
-        _appendMessage(reply.text);
-        if (reply.sideAction case final side?) {
-          await _runSideAction(side);
-        }
-      case AgentDownloadOnline(:final title, :final artist):
-        _appendMessage('正在下载「$title」…');
-        try {
-          final item = await state.downloadOnlineSong(
-            title,
-            artist,
-            onStatus: (message) => _appendMessage('$message · $title'),
-          );
-          if (!mounted) return;
-          _appendMessage('已加入音乐库：${item.title}');
-        } catch (error) {
-          if (!mounted) return;
-          _appendMessage(
-              '下载失败：${error is FormatException ? error.message : error}');
-        }
+      case AgentToolCall():
+        _appendMessage('工具操作需要先生成确认预览。');
+      case AgentDownloadOnline():
+        _appendMessage('下载需要先生成确认预览。');
     }
   }
 
@@ -598,10 +578,12 @@ class _AssistantPageState extends State<AssistantPage> {
   void _appendLocalReply(String request, AgentReply reply) {
     setState(() {
       _messages.add((text: request, fromUser: true));
-      _messages.add((text: reply.text, fromUser: false));
+      if (reply.confirmationSummary == null) {
+        _messages.add((text: reply.text, fromUser: false));
+      }
       _lastRequest = request;
       _input.clear();
-      _reply = null;
+      _reply = reply.confirmationSummary == null ? null : reply;
     });
     _focus.unfocus();
     _scrollToLatest();
@@ -615,6 +597,9 @@ class _AssistantPageState extends State<AssistantPage> {
   }
 
   void _cancel({bool edit = false}) {
+    ++_turn;
+    _submitting = false;
+    _setThinking(false);
     final reply = _session.cancel(edit: edit);
     _showReply(reply);
     if (edit) {
@@ -627,9 +612,14 @@ class _AssistantPageState extends State<AssistantPage> {
   }
 
   void _clear() {
+    ++_turn;
+    _submitting = false;
     _session.clear();
     setState(() {
       _messages.clear();
+      _thinking = false;
+      _attachments.clear();
+      _attachmentStatus = null;
       _reply = null;
       _lastRequest = '';
       _playbackRequest = null;
@@ -640,6 +630,7 @@ class _AssistantPageState extends State<AssistantPage> {
   }
 
   void _confirm(AgentActionPlan plan) {
+    if (_submitting || !identical(_reply?.plan, plan)) return;
     final state = widget.state;
     final previousRevision = state.playbackStartRevision;
     final reply = _session.confirm(plan);
@@ -649,6 +640,23 @@ class _AssistantPageState extends State<AssistantPage> {
     }
     _showReply(reply);
     if (reply.openVideo && state.playbackError == null) _openPlayer();
+  }
+
+  Future<void> _confirmSide(AgentSidePlan plan) async {
+    if (_submitting || !identical(_reply?.sidePlan, plan)) return;
+    final turn = _turn;
+    setState(() => _reply = null);
+    try {
+      final reply = await _session.confirmSide(plan, onProgress: (message) {
+        if (_activeTurn(turn)) _appendMessage(message);
+      });
+      if (!_activeTurn(turn)) return;
+      _showReply(reply);
+      if (reply.sideAction case final side?) await _runSideAction(side);
+      _persistHistory();
+    } on Object catch (error) {
+      if (_activeTurn(turn)) _appendMessage('操作失败：${_describeError(error)}');
+    }
   }
 
   void _openPlayer() {
@@ -668,7 +676,9 @@ class _AssistantPageState extends State<AssistantPage> {
               onPressed: _showPreviousSession,
               icon: const Icon(Icons.history_rounded),
             ),
-          if (reply != null)
+          if (reply != null ||
+              _messages.isNotEmpty ||
+              _attachmentStatus != null)
             IconButton(
               tooltip: '新会话',
               onPressed: _clear,
@@ -754,7 +764,7 @@ class _AssistantPageState extends State<AssistantPage> {
                       ActionChip(
                         avatar: Icon(icon, size: 16),
                         label: Text(example),
-                        onPressed: () => _submit(example),
+                        onPressed: () => _guardSubmit(example),
                       ),
                   ],
                 ),
@@ -978,6 +988,8 @@ class _AssistantPageState extends State<AssistantPage> {
   Widget _buildReply(BuildContext context, AgentReply reply) {
     final theme = Theme.of(context);
     final plan = reply.plan;
+    final sidePlan = reply.sidePlan;
+    final summary = reply.confirmationSummary;
     final query = reply.query;
     final items = reply.items;
     final titleCounts = <String, int>{};
@@ -985,7 +997,7 @@ class _AssistantPageState extends State<AssistantPage> {
       titleCounts.update(_titleKey(item), (count) => count + 1,
           ifAbsent: () => 1);
     }
-    final canSelect = plan == null;
+    final canSelect = summary == null;
     final canQueue = canSelect &&
         query?.title == null &&
         items.isNotEmpty &&
@@ -997,9 +1009,8 @@ class _AssistantPageState extends State<AssistantPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(plan?.summary ?? reply.text,
-                style: theme.textTheme.titleMedium),
-            if (plan != null) ...[
+            Text(summary ?? reply.text, style: theme.textTheme.titleMedium),
+            if (summary != null) ...[
               const SizedBox(height: 6),
               Text(reply.text),
             ],
@@ -1013,9 +1024,10 @@ class _AssistantPageState extends State<AssistantPage> {
               for (final item in items)
                 _AssistantMediaRow(
                   item: item,
+                  resumePosition: widget.state.resumePositionFor(item),
                   showLocation: titleCounts[_titleKey(item)]! > 1 ||
                       query?.hasTitleAndQuantity == true ||
-                      plan != null && items.length == 1,
+                      summary != null && items.length == 1,
                   onTap: canSelect && AgentSession.isAvailable(item)
                       ? () => _showReply(_session.preview(
                             reply.selectionAction ??
@@ -1029,14 +1041,22 @@ class _AssistantPageState extends State<AssistantPage> {
                       : null,
                 ),
             ],
-            if (plan != null) ...[
+            if (summary != null) ...[
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
                 children: [
                   FilledButton(
-                      onPressed: () => _confirm(plan),
+                      onPressed: _thinking
+                          ? null
+                          : () {
+                              if (plan != null) {
+                                _confirm(plan);
+                              } else if (sidePlan != null) {
+                                unawaited(_confirmSide(sidePlan));
+                              }
+                            },
                       child: const Text('确认执行')),
                   OutlinedButton(
                       onPressed: () => _cancel(edit: true),
@@ -1109,11 +1129,13 @@ class _AssistantPageState extends State<AssistantPage> {
 class _AssistantMediaRow extends StatelessWidget {
   const _AssistantMediaRow({
     required this.item,
+    required this.resumePosition,
     required this.showLocation,
     required this.onTap,
   });
 
   final MediaItem item;
+  final Duration resumePosition;
   final bool showLocation;
   final VoidCallback? onTap;
 
@@ -1128,8 +1150,8 @@ class _AssistantMediaRow extends StatelessWidget {
       formatDuration(item.duration),
       if (item.isFavorite) '已收藏',
       '${item.playCount} 次播放',
-      if (video && item.lastPosition > Duration.zero)
-        '续播点 ${formatDuration(item.lastPosition)}',
+      if (video && resumePosition > Duration.zero)
+        '续播点 ${formatDuration(resumePosition)}',
       if (!AgentSession.isAvailable(item)) '本机不可用',
     ];
     final location =

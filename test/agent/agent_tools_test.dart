@@ -66,7 +66,7 @@ void main() {
           registry.validate('search_library', {'limit': '5'}).args['limit'], 5);
     });
 
-    test('未知参数被丢弃，不透传给业务函数', () {
+    test('未知参数使调用失效，不透传给业务函数', () {
       final registry = AgentToolRegistry()
         ..register(spec(params: const [
           AgentParam(name: 'keyword'),
@@ -75,8 +75,9 @@ void main() {
         'keyword': '周杰伦',
         'album': '十一月的萧邦',
       });
-      expect(check.ok, isTrue);
-      expect(check.args.keys, ['keyword']);
+      expect(check.ok, isFalse);
+      expect(check.errors.single, contains('album'));
+      expect(check.args, isEmpty);
     });
 
     test('只读视图不含副作用工具', () {

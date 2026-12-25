@@ -73,7 +73,8 @@ class AgentQuery {
     return null;
   }
 
-  List<MediaItem> apply(Iterable<MediaItem> items) {
+  List<MediaItem> apply(Iterable<MediaItem> items,
+      {Duration Function(MediaItem)? resumePosition}) {
     final count = limit.clamp(0, maxResults);
     if (count == 0) return const [];
     final keywordKey = keyword?.trim().toLowerCase();
@@ -101,14 +102,15 @@ class AgentQuery {
       }
       if (!_matchesDuration(item.duration)) continue;
       // Match the player's cutoff for a video close to its end.
-      if (resumableOnly &&
-          (item.kind != MediaKind.video ||
-              item.sourceId == portableMediaSource ||
-              item.availability != 'available' ||
-              item.path.isEmpty ||
-              item.lastPosition <= Duration.zero ||
-              item.lastPosition >= item.duration - const Duration(seconds: 5)))
-        continue;
+      if (resumableOnly) {
+        final resume = resumePosition?.call(item) ?? item.lastPosition;
+        if (item.kind != MediaKind.video ||
+            item.sourceId == portableMediaSource ||
+            item.availability != 'available' ||
+            item.path.isEmpty ||
+            resume <= Duration.zero ||
+            resume >= item.duration - const Duration(seconds: 5)) continue;
+      }
       matches.add((index, item));
       if (sort == AgentQuerySort.libraryOrder && matches.length == count) break;
     }

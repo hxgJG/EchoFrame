@@ -110,8 +110,9 @@ extension MediaLibraryState on LumioAppState {
       _stopPlayback();
     }
     _hiddenMediaIds = <String>{..._hiddenMediaIds, ...ids};
-    _audioItems = visibleMediaItems(_audioItems, ids);
-    _videoItems = visibleMediaItems(_videoItems, ids);
+    ids.forEach(_resumePositions.remove);
+    _libraryStore.replaceAudio(visibleMediaItems(_audioItems, ids));
+    _libraryStore.replaceVideo(visibleMediaItems(_videoItems, ids));
     _queueIds = _queueIds.where((id) => !ids.contains(id)).toList();
     if (ids.contains(_currentItem?.id)) {
       _currentItem = _audioItems.isNotEmpty
@@ -230,16 +231,17 @@ extension MediaLibraryState on LumioAppState {
       _playbackNeedsReload = true;
       _playbackError = null;
     }
-    _audioItems = visibleMediaItems(_audioItems, {id});
+    _libraryStore.replaceAudio(visibleMediaItems(_audioItems, {id}));
+    _resumePositions.remove(id);
     _hiddenMediaIds.remove(id);
     _queueIds = _queueIds.where((entry) => entry != id).toList();
-    _playlists = _playlists.map((playlist) {
+    _playlistsStore.replace(_playlists.map((playlist) {
       if (!playlist.mediaIds.contains(id)) return playlist;
       return playlist.copyWith(
         mediaIds: playlist.mediaIds.where((entry) => entry != id).toList(),
         updatedAt: DateTime.now(),
       );
-    }).toList();
+    }).toList());
     _receivedMedia.remove(id);
     _receivedDigests.remove(id);
     _appliedTransfers.removeWhere((_, localId) => 'transfer-$localId' == id);
@@ -494,8 +496,8 @@ extension MediaLibraryState on LumioAppState {
           : item.copyWith(path: path, folder: root);
     }
 
-    _audioItems = _audioItems.map(rebase).toList(growable: false);
-    _videoItems = _videoItems.map(rebase).toList(growable: false);
+    _libraryStore.replaceAudio(_audioItems.map(rebase).toList(growable: false));
+    _libraryStore.replaceVideo(_videoItems.map(rebase).toList(growable: false));
     final current = _currentItem;
     if (current != null)
       _currentItem = _findItem(current.id) ?? rebase(current);
@@ -539,7 +541,7 @@ extension MediaLibraryState on LumioAppState {
       if (index >= 0) {
         opened.add(_videoItems[index]);
       } else {
-        _videoItems = [..._videoItems, item];
+        _libraryStore.replaceVideo([..._videoItems, item]);
         opened.add(item);
       }
     }
@@ -606,6 +608,7 @@ extension MediaLibraryState on LumioAppState {
     _lastScanStatus = result.status;
     switch (result.status) {
       case MediaLibraryScanStatus.completed:
+        _recordPosition();
         if (_portableRestorePending) {
           _associatePortableItems([
             ...result.audioItems,
@@ -615,45 +618,62 @@ extension MediaLibraryState on LumioAppState {
         }
         final previousPaths = _audioItems.map((item) => item.path).toSet();
         final restoring = _portableRestorePending;
-        final scannedPaths = [...result.audioItems, ...result.videoItems]
-            .map((e) => e.path)
-            .toSet();
-        final retainedAudio = restoring
-            ? _audioItems
-                .where((e) =>
-                    e.sourceId != 'lumio-received' &&
-                    !scannedPaths.contains(e.path))
-                .toList()
-            : <MediaItem>[];
-        final retainedVideo = restoring
-            ? _videoItems
-                .where((e) =>
-                    e.sourceId != 'lumio-received' &&
-                    !scannedPaths.contains(e.path))
-                .toList()
-            : <MediaItem>[];
-        if (restoring)
-          _remapPortableReferences(
-              [...result.audioItems, ...result.videoItems]);
+        final scanned = result.audioItems.followedBy(result.videoItems);
+        final scannedPaths =
+            restoring ? scanned.map((e) => e.path).toSet() : <String>{};
+        Iterable<MediaItem> retainMissing(List<MediaItem> items) => items
+            .where((e) =>
+                e.sourceId != 'lumio-received' &&
+                !scannedPaths.contains(e.path) &&
+                (e.sourceId == portableMediaSource ||
+                    e.backupIdentity.isNotEmpty ||
+                    e.availability != 'available'))
+            .map((e) => e.availability == 'available'
+                ? e.copyWith(availability: 'permissionRequired')
+                : e);
+        final retainedAudio =
+            restoring ? retainMissing(_audioItems).toList() : <MediaItem>[];
+        final retainedVideo =
+            restoring ? retainMissing(_videoItems).toList() : <MediaItem>[];
+        final previousByPath = {
+          for (final item in _audioItems.followedBy(_videoItems))
+            item.path: item,
+        };
+        if (restoring) {
+          _remapPortableReferences(scanned, previousByPath);
+        } else if (_resumePositions.isNotEmpty) {
+          _remapResumePositions({
+            for (final item in scanned)
+              if (previousByPath[item.path] case final previous?
+                  when previous.id != item.id &&
+                      previous.kind == item.kind &&
+                      _resumePositions.containsKey(previous.id))
+                previous.id: item.id,
+          });
+        }
         final restoredCurrentId = _currentItem?.id;
-        _audioItems = visibleMediaItems(
+        _libraryStore.replaceAudio(visibleMediaItems(
           [
-            ..._mergePersistedMediaMetadata(result.audioItems),
+            ..._mergePersistedMediaMetadata(result.audioItems, previousByPath),
             ...retainedAudio,
             ..._receivedMedia.values
                 .where((item) => item.kind == MediaKind.audio)
           ],
           _hiddenMediaIds,
-        );
-        _videoItems = visibleMediaItems(
+        ));
+        _libraryStore.replaceVideo(visibleMediaItems(
           [
-            ..._mergePersistedMediaMetadata(result.videoItems),
+            ..._mergePersistedMediaMetadata(result.videoItems, previousByPath),
             ...retainedVideo,
             ..._receivedMedia.values
                 .where((item) => item.kind == MediaKind.video)
           ],
           _hiddenMediaIds,
-        );
+        ));
+        if (_resumePositions.isNotEmpty) {
+          final index = _mediaById;
+          _resumePositions.removeWhere((id, _) => !index.containsKey(id));
+        }
         final matchedLyrics = _applyPendingLyricLibrary(
             newPaths: _audioItems
                 .map((item) => item.path)
@@ -671,6 +691,12 @@ extension MediaLibraryState on LumioAppState {
           _playbackNeedsReload = true;
           _portableRestorePending =
               retainedAudio.isNotEmpty || retainedVideo.isNotEmpty;
+        }
+        if (_currentItem?.id != restoredCurrentId) {
+          final current = _currentItem;
+          _position =
+              current == null ? Duration.zero : resumePositionFor(current);
+          _playbackNeedsReload = true;
         }
         _isPlaying = false;
         if (result.hasMedia) {
@@ -699,11 +725,8 @@ extension MediaLibraryState on LumioAppState {
     _mediaScanStatusMessage = _libraryStatusMessage;
   }
 
-  List<MediaItem> _mergePersistedMediaMetadata(List<MediaItem> scannedItems) {
-    final previousByPath = <String, MediaItem>{
-      for (final item in <MediaItem>[..._audioItems, ..._videoItems])
-        item.path: item,
-    };
+  Iterable<MediaItem> _mergePersistedMediaMetadata(
+      List<MediaItem> scannedItems, Map<String, MediaItem> previousByPath) {
     return scannedItems.map((item) {
       final previous = previousByPath[item.path];
       if (previous == null) {
@@ -738,9 +761,12 @@ extension MediaLibraryState on LumioAppState {
             ? previous.subtitles
             : item.subtitles,
         subtitleState: previous.subtitleState,
+        mvVideoId: previous.mvVideoId,
+        mvForAudioId: previous.mvForAudioId,
+        resolution: previous.resolution ?? item.resolution,
         backupIdentity: previous.backupIdentity,
       );
-    }).toList(growable: false);
+    });
   }
 
   void dismissMediaScanStatus() {

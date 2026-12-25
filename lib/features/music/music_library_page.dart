@@ -707,7 +707,8 @@ class _SongMenu extends StatelessWidget {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('媒体详情'),
-        content: SelectableText(_mediaDetailText(item)),
+        content: SelectableText(
+            _mediaDetailText(item, state.resumePositionFor(item))),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
@@ -920,7 +921,7 @@ Future<String?> _showFileValueDialog(
   return trimmed == null || trimmed.isEmpty ? null : trimmed;
 }
 
-String _mediaDetailText(MediaItem item) {
+String _mediaDetailText(MediaItem item, Duration resume) {
   final rows = <String>[
     '标题：${item.title}',
     if (item.kind == MediaKind.audio)
@@ -937,8 +938,8 @@ String _mediaDetailText(MediaItem item) {
       '分辨率：${item.resolution}',
     if (item.formatLabel != null) '格式：${item.formatLabel}',
     if (item.fileSizeLabel != null) '大小：${item.fileSizeLabel}',
-    if (item.kind == MediaKind.video && item.lastPosition > Duration.zero)
-      '续播位置：${formatDuration(item.lastPosition)}',
+    if (item.kind == MediaKind.video && resume > Duration.zero)
+      '续播位置：${formatDuration(resume)}',
     '文件夹：${item.folder}',
     '路径：${item.path}',
   ];

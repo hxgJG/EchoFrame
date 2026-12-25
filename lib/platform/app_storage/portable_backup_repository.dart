@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/backup/backup_settings.dart';
 import '../../core/backup/portable_backup_format.dart';
 import '../../core/lyrics/lyric_library.dart';
 import '../../core/models/lumio_settings.dart';
@@ -151,6 +152,7 @@ Future<String> _digest(File file) async =>
 Future<void> _encodeBackup(Map<String, Object?> args) async {
   final version = args['version'] as int? ?? 2;
   final original = Map<String, Object?>.from(args['snapshot'] as Map);
+  original['settings'] = backupSettings(original['settings']);
   final state = version == 2 ? portableState(original) : original;
   final environment = args['environment'] as Map;
   final roots = (environment['managedRoots'] as List).cast<String>();
@@ -430,6 +432,8 @@ Future<Map<String, Object?>> _readBackup(String path, String platform,
         output?.closeSync();
       }
     }
+    state['settings'] = backupSettings(state['settings']);
+    value['state'] = state;
     return value;
   } finally {
     input.closeSync();

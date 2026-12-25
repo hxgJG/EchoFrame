@@ -126,7 +126,12 @@ extension DeviceTransferState on LumioAppState {
     MediaKind kind = MediaKind.audio,
     String? mvForAudioId,
   }) async {
-    if (lyricLibraryBusy) throw StateError('请等待扫描或歌词保存结束，再重试入库。');
+    if (lyricLibraryBusy ||
+        _isStorageReadOnly ||
+        _storageRetrying ||
+        _portableBackupBusy) {
+      throw StateError('本机媒体库暂不可写，请稍后重新入库。');
+    }
     if (!RegExp(r'^[a-z0-9]{1,8}$').hasMatch(extension) ||
         duration <= Duration.zero) {
       throw const FormatException('下载的音频格式无效。');
@@ -150,9 +155,19 @@ extension DeviceTransferState on LumioAppState {
     final target = File('${store.root.path}/received/$relativePath');
     try {
       await source.copy(target.path);
-      if (lyricLibraryBusy) throw StateError('音乐库正在更新，请重试。');
+      if (lyricLibraryBusy ||
+          _isStorageReadOnly ||
+          _storageRetrying ||
+          _portableBackupBusy) {
+        throw StateError('本机媒体库暂不可写，请稍后重新入库。');
+      }
       for (final item in _receivedMedia.values) {
-        if (_receivedDigests[item.id] == digest && transferVisible(item)) {
+        if (item.kind == kind &&
+            (kind != MediaKind.video ||
+                item.mvForAudioId == null ||
+                item.gequbaoId == gequbaoId) &&
+            _receivedDigests[item.id] == digest &&
+            transferVisible(item)) {
           await target.delete();
           return item;
         }
@@ -198,9 +213,9 @@ extension DeviceTransferState on LumioAppState {
     _receivedMedia[item.id] = item;
     _receivedDigests[item.id] = digest;
     if (kind == MediaKind.video) {
-      _videoItems = [..._videoItems, item];
+      _libraryStore.replaceVideo([..._videoItems, item]);
     } else {
-      _audioItems = [..._audioItems, item];
+      _libraryStore.replaceAudio([..._audioItems, item]);
     }
     _lyricFingerprints[item.path] = 'sha256:$digest';
     try {
@@ -213,7 +228,11 @@ extension DeviceTransferState on LumioAppState {
         if (index >= 0) _lyricLibrary = [..._lyricLibrary]..[index] = lyric!;
       }
       _lyricFingerprints.remove(item.path);
-      _audioItems = _audioItems.where((e) => e.id != item.id).toList();
+      _libraryStore
+          .replaceAudio(_audioItems.where((e) => e.id != item.id).toList());
+      _libraryStore
+          .replaceVideo(_videoItems.where((e) => e.id != item.id).toList());
+      _resumePositions.remove(item.id);
       await _removeOnlineAudio(target);
       rethrow;
     }
@@ -319,9 +338,9 @@ extension DeviceTransferState on LumioAppState {
         _receivedMedia[item.id] = item;
         _receivedDigests[item.id] = resource.sha256Digest;
         if (item.kind == MediaKind.audio) {
-          _audioItems = [..._audioItems, item];
+          _libraryStore.replaceAudio([..._audioItems, item]);
         } else {
-          _videoItems = [..._videoItems, item];
+          _libraryStore.replaceVideo([..._videoItems, item]);
         }
         _lyricFingerprints[item.path] = 'sha256:${resource.sha256Digest}';
         try {
@@ -330,8 +349,11 @@ extension DeviceTransferState on LumioAppState {
           _receivedMedia.remove(item.id);
           _receivedDigests.remove(item.id);
           _lyricFingerprints.remove(item.path);
-          _audioItems = _audioItems.where((e) => e.id != item.id).toList();
-          _videoItems = _videoItems.where((e) => e.id != item.id).toList();
+          _libraryStore
+              .replaceAudio(_audioItems.where((e) => e.id != item.id).toList());
+          _libraryStore
+              .replaceVideo(_videoItems.where((e) => e.id != item.id).toList());
+          _resumePositions.remove(item.id);
           rethrow;
         }
         // Existing pending lyrics can now match this exact content, even after a rename.

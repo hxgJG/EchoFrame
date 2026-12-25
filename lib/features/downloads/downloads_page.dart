@@ -13,7 +13,8 @@ class DownloadsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: state,
+      animation:
+          Listenable.merge([state.downloadChanges, state.downloadProgress]),
       builder: (context, _) {
         final tasks = state.downloadTasks;
         return Scaffold(
@@ -22,37 +23,53 @@ class DownloadsPage extends StatelessWidget {
             actions: <Widget>[
               if (tasks.any((task) => task.status == DownloadStatus.done))
                 TextButton(
-                  onPressed: state.clearFinishedDownloads,
+                  onPressed: state.canClearFinishedDownloads
+                      ? () async {
+                          final result = await state.clearFinishedDownloads();
+                          if (context.mounted)
+                            ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(result.message)));
+                        }
+                      : null,
                   child: const Text('清理已完成'),
                 ),
             ],
           ),
-          body: tasks.isEmpty
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Icon(Icons.cloud_download_outlined,
-                          size: 48,
-                          color: Theme.of(context).colorScheme.outline),
-                      const SizedBox(height: 12),
-                      const Text('还没有下载任务'),
-                      const SizedBox(height: 4),
-                      Text(
-                        '对忆光说「下载 晴天 周杰伦」或「下载这首的 MV」就会出现在这里',
-                        style: Theme.of(context).textTheme.bodySmall,
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                  ),
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  itemCount: tasks.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1),
-                  itemBuilder: (context, index) =>
-                      _TaskTile(state: state, task: tasks[index]),
-                ),
+          body: Column(children: [
+            if (state.downloadArchiveWarning case final warning?)
+              MaterialBanner(content: Text(warning), actions: [
+                TextButton(
+                    onPressed: state.retryDownloadArchive,
+                    child: const Text('重试存档')),
+              ]),
+            Expanded(
+                child: tasks.isEmpty
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(Icons.cloud_download_outlined,
+                                size: 48,
+                                color: Theme.of(context).colorScheme.outline),
+                            const SizedBox(height: 12),
+                            const Text('还没有下载任务'),
+                            const SizedBox(height: 4),
+                            Text(
+                              '对忆光说「下载 晴天 周杰伦」或「下载这首的 MV」就会出现在这里',
+                              style: Theme.of(context).textTheme.bodySmall,
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        ),
+                      )
+                    : ListView.separated(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        itemCount: tasks.length,
+                        separatorBuilder: (_, __) => const Divider(height: 1),
+                        itemBuilder: (context, index) =>
+                            _TaskTile(state: state, task: tasks[index]),
+                      )),
+          ]),
         );
       },
     );
@@ -70,9 +87,6 @@ class _TaskTile extends StatelessWidget {
     final theme = Theme.of(context);
     final running = task.status == DownloadStatus.running;
     final done = task.status == DownloadStatus.done;
-    final resumable = task.status == DownloadStatus.failed ||
-        task.status == DownloadStatus.interrupted ||
-        task.status == DownloadStatus.cancelled;
     final icon = task.kind == MediaKind.video
         ? Icons.movie_outlined
         : Icons.music_note_outlined;
@@ -103,18 +117,23 @@ class _TaskTile extends StatelessWidget {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (running)
-            TextButton(
-              onPressed: () => state.cancelDownload(task.id),
-              child: const Text('取消'),
-            ),
-          if (resumable)
+          if (state.canCancelDownload(task))
             TextButton(
               onPressed: () async {
-                final message = await state.retryDownload(task.id);
+                final result = state.cancelDownloadTask(task.id);
                 if (!context.mounted) return;
                 ScaffoldMessenger.of(context)
-                    .showSnackBar(SnackBar(content: Text(message)));
+                    .showSnackBar(SnackBar(content: Text(result.message)));
+              },
+              child: const Text('取消'),
+            ),
+          if (state.canRetryDownload(task))
+            TextButton(
+              onPressed: () async {
+                final result = await state.retryDownloadTask(task.id);
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text(result.message)));
               },
               child:
                   Text(task.status == DownloadStatus.interrupted ? '继续' : '重试'),
@@ -146,6 +165,8 @@ class _TaskTile extends StatelessWidget {
         return '已取消 · ${task.sizeLabel}';
       case DownloadStatus.failed:
         return task.message ?? '下载失败';
+      case DownloadStatus.unknown:
+        return '无法识别的旧任务，请重新搜索来源';
     }
   }
 }

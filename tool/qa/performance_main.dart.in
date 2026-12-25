@@ -1,0 +1,10 @@
+import 'package:flutter/material.dart';
+import 'package:lumio/app/app_state.dart';
+import 'package:lumio/main.dart' show LumioApp;
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await runPerf((state) {
+    runApp(KeyedSubtree(key: ObjectKey(state), child: LumioApp(state: state)));
+  }, () => perfRootBuilds);
+}

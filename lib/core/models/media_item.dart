@@ -243,12 +243,14 @@ class MediaItem {
   final String availability;
   final Map<String, Object?> backupIdentity;
 
-  String get subtitle {
+  String get subtitle => subtitleWithResume(lastPosition);
+
+  String subtitleWithResume(Duration position) {
     if (kind == MediaKind.video) {
       final detail = <String>[
         if (resolution != null) resolution!,
         formatDuration(duration),
-        if (lastPosition > Duration.zero) '续播 ${formatDuration(lastPosition)}',
+        if (position > Duration.zero) '续播 ${formatDuration(position)}',
       ];
       return detail.join(' • ');
     }
@@ -294,6 +296,7 @@ class MediaItem {
     String? mvVideoId,
     bool clearMvVideo = false,
     String? mvForAudioId,
+    bool clearMvForAudio = false,
     String? availability,
     Map<String, Object?>? backupIdentity,
   }) {
@@ -336,7 +339,8 @@ class MediaItem {
       gequbaoId: gequbaoId ?? this.gequbaoId,
       streaming: streaming ?? this.streaming,
       mvVideoId: clearMvVideo ? null : (mvVideoId ?? this.mvVideoId),
-      mvForAudioId: mvForAudioId ?? this.mvForAudioId,
+      mvForAudioId:
+          clearMvForAudio ? null : (mvForAudioId ?? this.mvForAudioId),
       availability: availability ?? this.availability,
       backupIdentity: backupIdentity ?? this.backupIdentity,
     );

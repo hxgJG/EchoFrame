@@ -8,13 +8,32 @@ import '../app/app_state.dart';
 import '../core/ai/ai_client.dart';
 import '../core/backup/portable_backup_format.dart';
 import '../core/match/title_similarity.dart';
+import '../core/models/download_task.dart';
 import '../core/models/media_item.dart';
 import '../core/models/playlist.dart';
+import '../core/playback/sleep_timer.dart';
 import '../platform/device_search/device_file_search.dart';
 import 'agent_ai.dart';
 import 'agent_loop.dart';
 import 'agent_query.dart';
+import 'agent_run.dart';
 import 'agent_tools.dart';
+
+part 'agent_session_tools.dart';
+
+sealed class AgentModelResult {
+  const AgentModelResult();
+}
+
+class AgentModelReply extends AgentModelResult {
+  const AgentModelReply(this.reply);
+
+  final AgentReply reply;
+}
+
+class AgentModelFallback extends AgentModelResult {
+  const AgentModelFallback();
+}
 
 class AgentReply {
   const AgentReply(
@@ -22,6 +41,7 @@ class AgentReply {
     this.query,
     this.items = const [],
     this.plan,
+    this.sidePlan,
     this.openVideo = false,
     this.selectionAction,
     this.selectionPlaylistName,
@@ -32,6 +52,8 @@ class AgentReply {
   final AgentQuery? query;
   final List<MediaItem> items;
   final AgentActionPlan? plan;
+  final AgentSidePlan? sidePlan;
+  String? get confirmationSummary => plan?.summary ?? sidePlan?.summary;
   final bool openVideo;
   final AgentAction? selectionAction;
   final String? selectionPlaylistName;
@@ -69,26 +91,51 @@ class AgentActionPlan {
   final int? _playbackRevision;
   final AgentQuery? _query;
   final List<MediaItem> _playlistCandidates;
+  final Stopwatch _age = Stopwatch()..start();
+}
+
+class AgentSidePlan {
+  AgentSidePlan._(this.summary, this._execute, this._unchanged, this.items);
+
+  final String summary;
+  final List<MediaItem> items;
+  final Future<AgentReply> Function(void Function(String)? onProgress) _execute;
+  final bool Function() _unchanged;
+  final Stopwatch _age = Stopwatch()..start();
 }
 
 /// 只执行当前会话签发且仍待确认的动作。确认时按 ID 重新解析媒体。
 class AgentSession {
-  AgentSession(this._state);
+  AgentSession(this._state,
+      {Duration confirmationLifetime = const Duration(minutes: 2)})
+      : _confirmationLifetime = confirmationLifetime;
 
   final LumioAppState _state;
   final _parser = const AgentQueryParser();
   late final AgentToolRegistry _tools = _buildTools();
   AgentQuery? _previousQuery;
   AgentActionPlan? _pending;
+  AgentSidePlan? _pendingSide;
   AgentReply? _candidates;
+  int _request = 0;
+  final Duration _confirmationLifetime;
+
+  List<MediaItem>? _applyQuery(AgentQuery? query, Iterable<MediaItem> items) =>
+      query?.apply(items, resumePosition: _state.resumePositionFor);
+
+  void invalidatePending() {
+    _pending = null;
+    _pendingSide = null;
+    _request++;
+  }
 
   AgentReply cancel({bool edit = false}) {
-    _pending = null;
+    invalidatePending();
     return _restoreCandidates(AgentReply(edit ? '修改后重新发送。' : '已取消操作。'));
   }
 
   void clear() {
-    _pending = null;
+    invalidatePending();
     _candidates = null;
     _previousQuery = null;
   }
@@ -100,7 +147,7 @@ class AgentSession {
 
   AgentReply _restoreCandidates(AgentReply reply) {
     final original = _candidates;
-    if (original == null || reply.plan != null) return reply;
+    if (original == null || reply.confirmationSummary != null) return reply;
     final items = <MediaItem>[
       for (final candidate in original.items)
         if (_state.mediaForId(candidate.id) case final item?) item,
@@ -110,7 +157,8 @@ class AgentSession {
     return AgentReply(
       reply.text,
       query: query,
-      items: query?.apply(items.where((item) => item.id != activeVideo?.id)) ??
+      items: _applyQuery(
+              query, items.where((item) => item.id != activeVideo?.id)) ??
           List.unmodifiable(items),
       openVideo: reply.openVideo,
       selectionAction: original.selectionAction,
@@ -124,53 +172,48 @@ class AgentSession {
   }
 
   /// 「换一份繁体/简体歌词」：先从在线曲库找对应版本，找不到再本地转换。
-  Future<AgentReply?> convertLyricsScript(String input,
-      {MediaItem? target, bool? traditional}) async {
+  Future<AgentReply?> convertLyricsScript(String input) async {
     final text = input.trim();
-    final toTraditional =
-        traditional ?? (text.contains('繁体') || text.contains('繁體'));
+    final toTraditional = text.contains('繁体') || text.contains('繁體');
     final mentionsLyrics = text.contains('歌词') || text.contains('歌詞');
-    if (target == null && !toTraditional && !mentionsLyrics) return null;
-    final item = target ?? _songMentioned(text);
+    if (!(mentionsLyrics && RegExp(r'(繁体|繁體|简体|簡體)').hasMatch(text)))
+      return null;
+    final item = _songMentioned(text);
     if (item == null) {
       return const AgentReply('没找到要转换的歌曲。可以先播放那首歌，或说「把《东风破》的歌词换成繁体」。');
     }
-    final message = await _state.swapOnlineLyrics(
-      item.id,
-      traditional: toTraditional,
-    );
-    return AgentReply(message);
+    return _prepareTool('lyrics_script', {'traditional': toTraditional},
+        target: item);
   }
 
   /// 「下载这首的 MV」：下载入库并关联到歌曲。
-  Future<AgentReply?> downloadMv(String input, {MediaItem? target}) async {
+  Future<AgentReply?> downloadMv(String input) async {
     final text = input.trim();
-    if (target == null) {
-      if (!RegExp(r'(MV|mv|Mv)').hasMatch(text)) return null;
-      if (!RegExp(r'(下载|下下来|保存|存下来)').hasMatch(text)) return null;
-    }
-    final item = target ?? _songMentioned(text);
+    if (!RegExp(r'(MV|mv|Mv)').hasMatch(text)) return null;
+    if (!RegExp(r'(下载|下下来|保存|存下来)').hasMatch(text)) return null;
+    final item = _songMentioned(text);
     if (item == null) {
       return const AgentReply('要下载哪首歌的 MV？先播放它，或说「下载《东风破》的 MV」。');
     }
-    final message = await _state.downloadMv(item);
-    return AgentReply(message);
+    return _prepareTool('download_mv', {}, target: item);
   }
 
   /// 「播放这首的 MV」：只播放已关联的 MV。
-  AgentReply? playMv(String input, {MediaItem? target}) {
+  AgentReply? playMv(String input) {
     final text = input.trim();
-    if (target == null) {
-      if (!RegExp(r'(MV|mv|Mv)').hasMatch(text)) return null;
-      if (!RegExp(r'(播放|看看|看一下|打开|放一下)').hasMatch(text)) return null;
-    }
-    final item = target ?? _songMentioned(text);
+    if (!RegExp(r'(MV|mv|Mv)').hasMatch(text)) return null;
+    if (!RegExp(r'(播放|看看|看一下|打开|放一下)').hasMatch(text)) return null;
+    final item = _songMentioned(text);
     if (item == null) return const AgentReply('要播放哪首歌的 MV？先播放它，或说出歌名。');
+    return _prepareTool('play_mv', {}, target: item);
+  }
+
+  AgentReply _playBoundMv(MediaItem item) {
     final videoId = item.mvVideoId;
     if (videoId == null) {
       return AgentReply('《${item.title}》还没有下载 MV。说「下载这首的 MV」我先下下来。');
     }
-    final video = _state.mediaForId(videoId);
+    final video = _state.playableMvPartner(item);
     if (video == null) {
       return AgentReply('《${item.title}》关联的 MV 已不在媒体库里，可以重新说「下载这首的 MV」。');
     }
@@ -197,7 +240,7 @@ class AgentSession {
     }
     final title = item?.title ?? query;
     if (item?.mvVideoId != null) {
-      final video = _state.mediaForId(item!.mvVideoId!);
+      final video = _state.playableMvPartner(item!);
       if (video != null) {
         return AgentReply(
             '《${item.title}》的 MV 已经在库里（${video.resolution ?? '已下载'}），'
@@ -333,10 +376,8 @@ class AgentSession {
         .toList(growable: false);
   }
 
-  Future<String> runBatchMv(List<MediaItem> songs,
-      {void Function(String message)? onProgress}) {
-    return _state.findMvForSongs(songs, onProgress: onProgress);
-  }
+  AgentReply previewBatchMv(List<MediaItem> songs) =>
+      _prepareTool('batch_download_mv', {}, songs: songs);
 
   /// 「换成更清晰的 MV」：已有 MV 且存在更高清晰度时替换。
   Future<AgentReply?> upgradeMv(String input) async {
@@ -348,8 +389,7 @@ class AgentSession {
     if (item == null) {
       return const AgentReply('要换哪首歌的 MV？先播放它，或说「把《东风破》的 MV 换成更清晰的」。');
     }
-    final message = await _state.upgradeMv(item);
-    return AgentReply(message);
+    return _prepareTool('upgrade_mv_quality', {}, target: item);
   }
 
   /// 「回到歌曲」：当前在放 MV 时切回对应的歌曲。
@@ -359,37 +399,29 @@ class AgentSession {
     final current = _state.currentItem;
     final audioId = current?.mvForAudioId;
     if (audioId == null) return null;
-    final song = _state.mediaForId(audioId);
+    final song = _state.playableMvPartner(current!);
     if (song == null) {
       return const AgentReply('对应的歌曲已经不在库里了。');
     }
-    _state.play(song);
-    return AgentReply('已回到《${song.title}》。');
+    return preview(AgentAction.play, [song]);
   }
 
   /// 执行模型解析出的功能动作。
   ///
   /// 统一入口：先从注册表拿到工具定义，再按定义校验参数，最后执行。
   /// 模型与关键词兜底共用这一条路径，不会各写一份实现。
-  Future<AgentReply> runTool(String tool, Map<String, Object?> args,
+  Future<AgentReply> _runTool(String tool, Map<String, Object?> args,
       {void Function(String message)? onProgress}) async {
     final spec = _tools.specFor(tool);
     if (spec == null) return AgentReply('暂不支持「$tool」这个操作。');
-    final check = _tools.validate(tool, args);
-    if (!check.ok) {
-      return AgentReply('这个操作缺少信息：${check.errors.join(' ')}');
-    }
     AgentToolResult result;
-    _tools.progressSink = onProgress;
     try {
-      result =
-          await spec.execute(check.args).timeout(const Duration(seconds: 60));
-    } on TimeoutException {
-      result = const AgentToolResult.fail('操作超时。', code: 'timeout');
+      result = await spec.execute({
+        ...args,
+        if (onProgress != null) '_progress': onProgress,
+      });
     } on Object {
       result = const AgentToolResult.fail('操作失败。', code: 'internal');
-    } finally {
-      _tools.progressSink = null;
     }
     if (result.payload case final AgentReply reply) return reply;
     return AgentReply(result.ok ? '已完成。' : (result.error ?? '操作失败。'));
@@ -397,10 +429,14 @@ class AgentSession {
 
   /// 模型给的动作参数里可能只带歌名：转成现有定位逻辑能识别的文本。
   MediaItem? _toolTarget(Map<String, Object?> args) {
+    if (args['_target'] case final MediaItem media) return media;
     final title = '${args['title'] ?? ''}'.trim();
     final artist = '${args['artist'] ?? ''}'.trim();
-    if (title.isEmpty) return _songMentioned('');
-    return _songMentioned('《$title》 ${artist.isNotEmpty ? artist : ''}');
+    if (title.isEmpty && artist.isEmpty) return _songMentioned('');
+    final matches = _state.audioItems.where((item) =>
+        (title.isEmpty || item.title.toLowerCase() == title.toLowerCase()) &&
+        (artist.isEmpty || item.artist.toLowerCase() == artist.toLowerCase()));
+    return matches.length == 1 ? matches.single : null;
   }
 
   AgentReply _runSleepTimerTool(Map<String, Object?> args) {
@@ -442,9 +478,7 @@ class AgentSession {
 
     if (RegExp(r'(取消|关闭|关掉|停掉|清除).{0,4}(定时|计时)|(定时|计时).{0,4}(取消|关闭|关掉)')
         .hasMatch(text)) {
-      if (!_state.sleepTimerActive) return const AgentReply('当前没有开启定时关闭。');
-      _state.cancelSleepTimer();
-      return const AgentReply('已取消定时关闭。');
+      return _prepareTool('sleep_timer', {'cancel': true});
     }
 
     final finishSong = RegExp(r'(听完整首|听完这首|整首放完|这首放完|放完这首)').hasMatch(text);
@@ -454,8 +488,7 @@ class AgentSession {
     if (songMatch != null) {
       final count = _parseSleepNumber(songMatch.group(1)!);
       if (count != null && count > 0) {
-        _state.setSleepTimerBySongs(count);
-        return AgentReply('已设置定时：${_state.sleepTimerLabel}。');
+        return _prepareTool('sleep_timer', {'songs': count});
       }
     }
 
@@ -471,8 +504,10 @@ class AgentSession {
               _ => null,
             };
       if (duration != null) {
-        _state.setSleepTimer(duration, finishCurrentSong: finishSong);
-        return AgentReply('已设置定时：${_state.sleepTimerLabel}。');
+        return _prepareTool('sleep_timer', {
+          if (raw == '半') 'minutes': 30 else 'hours': duration.inHours,
+          'finishCurrentSong': finishSong,
+        });
       }
     }
     final minuteMatch =
@@ -480,9 +515,10 @@ class AgentSession {
     if (minuteMatch != null) {
       final minutes = _parseSleepNumber(minuteMatch.group(1)!);
       if (minutes != null && minutes > 0) {
-        _state.setSleepTimer(Duration(minutes: minutes),
-            finishCurrentSong: finishSong);
-        return AgentReply('已设置定时：${_state.sleepTimerLabel}。');
+        return _prepareTool('sleep_timer', {
+          'minutes': minutes,
+          'finishCurrentSong': finishSong,
+        });
       }
     }
 
@@ -543,34 +579,36 @@ class AgentSession {
         RegExp(r'(检查|看看|有没有).{0,6}更新').hasMatch(text) ||
         RegExp(r'最新版本').hasMatch(text);
     if (!wants) return null;
-    final message = await _state.upgradeToLatest();
-    return AgentReply(message);
+    return _prepareTool('upgrade_app', {});
   }
 
   /// 「换一个封面」：联网找一张与当前不同的专辑封面并应用。
-  Future<AgentReply?> changeCover(String input, {MediaItem? target}) async {
+  Future<AgentReply?> changeCover(String input) async {
     final text = input.trim();
     final wants = RegExp(r'(换|更换|替换|重新).{0,12}封面').hasMatch(text) ||
         RegExp(r'封面.{0,8}(换|替换|不好看|不喜欢)').hasMatch(text);
-    if (!wants && target == null) return null;
-    final item = target ?? _songMentioned(text);
+    if (!wants) return null;
+    final item = _songMentioned(text);
     if (item == null) {
       return const AgentReply('没找到要换封面的歌曲。可以先播放它，或说「换掉《东风破》的封面」。');
     }
-    final message = await _state.changeArtwork(item.id);
-    return AgentReply(message);
+    return _prepareTool('change_cover', {}, target: item);
   }
 
   /// 「校正/校准歌词」：定位歌曲后交给界面打开校正面板。
-  Future<AgentReply?> calibrateLyrics(String input, {MediaItem? target}) async {
+  Future<AgentReply?> calibrateLyrics(String input) async {
     final text = input.trim();
-    if (!RegExp(r'(校正|校准|对齐).{0,6}歌词').hasMatch(text) && target == null) {
+    if (!RegExp(r'(校正|校准|对齐).{0,6}歌词').hasMatch(text)) {
       return null;
     }
-    final item = target ?? _songMentioned(text);
+    final item = _songMentioned(text);
     if (item == null) {
       return const AgentReply('没找到要校正的歌曲。可以先播放那首歌，或说出歌名，例如「校正《东风破》的歌词」。');
     }
+    return _prepareTool('calibrate_lyrics', {}, target: item);
+  }
+
+  Future<AgentReply> _calibrateBoundLyrics(MediaItem item) async {
     if (item.lyrics.isEmpty) {
       return AgentReply('《${item.title}》还没有歌词，先下载或导入歌词再校正。');
     }
@@ -585,10 +623,9 @@ class AgentSession {
     final quoted = RegExp(r'[《「"“]([^》」"”]{1,60})[》」"”]').firstMatch(text);
     final name = quoted?.group(1)?.trim();
     if (name != null && name.isNotEmpty) {
-      for (final item in _state.audioItems) {
-        if (item.title.contains(name) || name.contains(item.title)) return item;
-      }
-      return null;
+      final matches = _state.audioItems
+          .where((item) => item.title.toLowerCase() == name.toLowerCase());
+      return matches.length == 1 ? matches.single : null;
     }
     final current = _state.currentItem;
     return current != null && current.kind == MediaKind.audio ? current : null;
@@ -653,7 +690,7 @@ class AgentSession {
   }
 
   AgentReply submit(String input) {
-    _pending = null;
+    invalidatePending();
     if (_ruleSideAction(input) case final side?) return side;
     final parsed = _parser.parse(input, previousQuery: _previousQuery);
     final intent = parsed.intent;
@@ -695,8 +732,8 @@ class AgentSession {
         artist = parts.skip(1).join(' ').trim();
       }
       if (title.isEmpty) return null;
-      return AgentReply('正在下载「$title」。',
-          sideAction: AgentDownloadOnline(title: title, artist: artist));
+      return _previewDownload(
+          AgentDownloadOnline(title: title, artist: artist));
     }
     return null;
   }
@@ -705,26 +742,270 @@ class AgentSession {
   ///
   /// 模型现在可以多轮调用只读工具查看媒体库，再给出动作或回答；
   /// 有副作用的动作仍转交界面预览与确认，不会在循环里直接执行。
-  /// 只走模型：模型没给出可用结果时返回 null，由调用方决定是否用关键词兜底。
-  Future<AgentReply?> runAi(String input, AiClient client) async {
-    _pending = null;
-    final outcome =
-        await AgentLoop(client: client, registry: _tools).run(input);
-    if (outcome.command case final command?) {
-      if (command.intent case final intent?) return _runIntent(intent);
-      final sideAction = command.side;
-      // 快动作（查版本、设定时）直接执行并把结果当回复，避免「正在处理」这类空话；
-      // 下载、搜索这类耗时动作仍交给界面执行，好让进度逐条显示。
-      if (sideAction is AgentToolCall &&
-          (command.reply == null ||
-              const <String>{'app_version', 'sleep_timer'}
-                  .contains(sideAction.tool))) {
-        return runTool(sideAction.tool, sideAction.args);
-      }
-      return AgentReply(command.reply ?? '好的，正在处理。', sideAction: command.side);
+  Future<AgentModelResult> runAi(String input, AiClient client) async {
+    invalidatePending();
+    final request = _request;
+    final outcome = await AgentLoop(client: client, registry: _tools)
+        .run(input, cancelled: () => _request != request);
+    if (_request != request) {
+      return const AgentModelReply(AgentReply('已取消这次请求。'));
     }
-    if (outcome.text case final text?) return AgentReply(text);
-    return null;
+    if (outcome.shouldFallBack) return const AgentModelFallback();
+    if (outcome.text case final text?) return AgentModelReply(AgentReply(text));
+    if (outcome.command case final command?) {
+      if (command.intent case final intent?)
+        return AgentModelReply(_runIntent(intent));
+      return AgentModelReply(await switch (command.side) {
+        AgentToolCall(:final tool, :final args) => _routeTool(tool, args),
+        final AgentDownloadOnline action =>
+          Future.value(_previewDownload(action)),
+        final AgentOpenCharts action =>
+          Future.value(AgentReply('打开每日榜单。', sideAction: action)),
+        _ => Future.value(AgentReply(command.reply ?? '无法执行这条指令。')),
+      });
+    }
+    return AgentModelReply(AgentReply(switch (outcome.stop) {
+      AgentRunStop.budgetExhausted => '本轮请求已达到处理上限，没有执行操作。',
+      AgentRunStop.refused => '模型没有提供可执行的答复，没有执行操作。',
+      AgentRunStop.cancelled => '已取消这次请求。',
+      AgentRunStop.modelUnavailable => '模型服务中断，请重试。',
+      _ => '未能识别有效指令，没有执行操作。请换一种说法。',
+    }));
+  }
+
+  AgentReply _previewSide(
+    String summary,
+    Future<AgentReply> Function(void Function(String)? onProgress) execute, {
+    List<MediaItem> items = const [],
+    bool Function()? unchanged,
+  }) {
+    invalidatePending();
+    final plan = AgentSidePlan._(
+        summary, execute, unchanged ?? () => true, List.unmodifiable(items));
+    _pendingSide = plan;
+    return AgentReply('请核对以下操作。', items: plan.items, sidePlan: plan);
+  }
+
+  AgentReply _previewDownload(AgentDownloadOnline action) {
+    final title = action.title.trim();
+    final artist = action.artist.trim();
+    if (title.isEmpty || title.length > 60 || artist.length > 60) {
+      return const AgentReply('请提供有效的歌名和歌手。');
+    }
+    return _previewSide(
+        '下载「$title」${artist.isEmpty ? '' : ' · $artist'}并加入音乐库。',
+        (progress) async {
+      final item =
+          await _state.downloadOnlineSong(title, artist, onStatus: progress);
+      return AgentReply('已加入音乐库：${item.title}');
+    });
+  }
+
+  Future<AgentReply> _routeTool(String tool, Map<String, Object?> args) async {
+    if (_tools.specFor(tool) == null) return const AgentReply('不支持此工具。');
+    // These queries return their result to the user, not to the model.
+    if (const {'app_version', 'find_mv', 'search_device_files'}
+        .contains(tool)) {
+      final check = _tools.validate(tool, args);
+      if (!check.ok) return AgentReply(check.errors.join(' '));
+      return _runTool(tool, check.args);
+    }
+    return _prepareTool(tool, args);
+  }
+
+  static const _targetedTools = {
+    'change_cover': '更换封面',
+    'lyrics_script': '转换歌词',
+    'calibrate_lyrics': '校正歌词',
+    'download_mv': '下载并关联 MV',
+    'play_mv': '播放关联的 MV',
+    'upgrade_mv_quality': '更换为更清晰的 MV',
+  };
+
+  AgentReply _prepareTool(
+    String tool,
+    Map<String, Object?> raw, {
+    MediaItem? target,
+    List<MediaItem>? songs,
+  }) {
+    final check = _tools.validate(tool, raw);
+    if (!check.ok) return AgentReply(check.errors.join(' '));
+    final args = Map<String, Object?>.of(check.args);
+    var targets = <MediaItem>[];
+    var unchanged = () => true;
+    late final String summary;
+    if (_targetedTools[tool] case final label?) {
+      final item = target ?? _toolTarget(args);
+      if (item == null || !isAvailable(item)) {
+        return const AgentReply('找不到唯一且可用的目标，请提供歌名和歌手后重试。');
+      }
+      targets = [item];
+      final boundToPlayback =
+          target == null && args['title'] == null && args['artist'] == null;
+      final revision = _state.playbackStartRevision;
+      args['_target'] = item;
+      final script = tool == 'lyrics_script'
+          ? (args['traditional'] == false ? '为简体' : '为繁体')
+          : '';
+      summary = '为「${item.title}」· ${item.artist} $label$script。';
+      unchanged = () =>
+          !boundToPlayback ||
+          (_state.currentItem?.id == item.id &&
+              _state.playbackStartRevision == revision);
+      if (tool == 'play_mv' || tool == 'upgrade_mv_quality') {
+        final mv = _state.playableMvPartner(item);
+        if (mv == null || !isAvailable(mv))
+          return const AgentReply('没有可用的关联 MV。');
+        targets.add(mv);
+      }
+    } else if (tool == 'batch_download_mv') {
+      targets = List.of(songs ?? _batchToolTargets(args));
+      if (targets.isEmpty) return const AgentReply('没有需要处理的歌曲。');
+      args['_songs'] = List<MediaItem>.unmodifiable(targets);
+      summary = '为以下 ${targets.length} 首歌曲下载并关联 MV。';
+    } else if (tool == 'sleep_timer') {
+      final cancel = args['cancel'] == true;
+      final count = args['songs'];
+      final hours = args['hours'];
+      final minutes = args['minutes'];
+      if ([count, hours, minutes].where((value) => value != null).length !=
+          (cancel ? 0 : 1)) {
+        return const AgentReply('请指定一种定时方式：取消、首数、小时或分钟。');
+      }
+      if (cancel && !_state.sleepTimerActive)
+        return const AgentReply('当前没有开启定时关闭。');
+      final timer = _state.sleepTimerState;
+      unchanged = () => _state.sleepTimerState == timer;
+      summary = cancel
+          ? '取消定时关闭。'
+          : count != null
+              ? '听完 $count 首后停止。'
+              : '${hours == null ? '$minutes 分钟' : '$hours 小时'}后停止${args['finishCurrentSong'] == true ? '（听完整首）' : ''}。';
+    } else if (tool == 'upgrade_app') {
+      if (!_state.platformCapabilities.supportsAppUpdate) {
+        return const AgentReply('当前平台不支持应用内更新。');
+      }
+      unchanged = () => _state.platformCapabilities.supportsAppUpdate;
+      summary = '检查忆光更新，有更新时下载并交给系统安装。';
+    } else if (tool == 'retry_local_storage' ||
+        tool == 'retry_download_archive') {
+      final local = tool == 'retry_local_storage';
+      String? warning() =>
+          local ? _state.storageReadWarning : _state.downloadArchiveWarning;
+      final before = warning();
+      if (before == null) return const AgentReply('目前没有需要重试的存储故障。');
+      unchanged = () => warning() == before;
+      summary = local ? '重试读取本机状态，不从备份覆盖数据。' : '重试读取或保存下载记录，不重新下载媒体。';
+    } else if (tool == 'cancel_download_task' ||
+        tool == 'retry_download_task' ||
+        tool == 'clear_finished_downloads') {
+      if (tool == 'clear_finished_downloads') {
+        if (!_state.canClearFinishedDownloads)
+          return const AgentReply('下载记录尚不可读，未清理。请先重试读取下载记录。');
+        final done = _state.downloadTasks
+            .where((task) => task.status == DownloadStatus.done)
+            .map((task) => task.id)
+            .toList(growable: false);
+        if (done.isEmpty) return const AgentReply('没有可清理的已完成记录。');
+        unchanged = () =>
+            _state.canClearFinishedDownloads &&
+            _state.downloadTasks
+                    .where((task) => task.status == DownloadStatus.done)
+                    .map((task) => task.id)
+                    .toList(growable: false)
+                    .join('\n') ==
+                done.join('\n');
+        summary = '清理 ${done.length} 条已完成下载记录，保留任务所列媒体文件。';
+      } else {
+        final id = args['taskId'] as String;
+        final task = _state.downloadTasks
+            .where((candidate) => candidate.id == id)
+            .firstOrNull;
+        if (task == null) return const AgentReply('找不到这条下载任务，请先查询下载任务。');
+        final cancel = tool == 'cancel_download_task';
+        if (cancel
+            ? !_state.canCancelDownload(task)
+            : !_state.canRetryDownload(task)) {
+          return AgentReply(
+              cancel ? '这条任务当前不能取消，可能已经结束或正在入库。' : '这条任务当前不能重试，可能仍在进行，或状态已变化。');
+        }
+        final snapshot = (
+          task.status,
+          task.mediaId,
+          task.resultMediaId,
+          task.sourceTitle,
+          task.sourceArtist,
+          task.kind,
+        );
+        unchanged = () {
+          final current = _state.downloadTasks
+              .where((candidate) => candidate.id == id)
+              .firstOrNull;
+          return current != null &&
+              (
+                    current.status,
+                    current.mediaId,
+                    current.resultMediaId,
+                    current.sourceTitle,
+                    current.sourceArtist,
+                    current.kind,
+                  ) ==
+                  snapshot &&
+              (cancel
+                  ? _state.canCancelDownload(current)
+                  : _state.canRetryDownload(current));
+        };
+        summary = cancel
+            ? '取消下载任务「${task.title}」。'
+            : '${task.status == DownloadStatus.interrupted ? '继续' : '重试'}下载任务「${task.title}」。';
+      }
+    } else {
+      return const AgentReply('此工具不能通过该入口执行。');
+    }
+    final captured = Map<String, Object?>.unmodifiable(args);
+    return _previewSide(
+        summary, (progress) => _runTool(tool, captured, onProgress: progress),
+        items: targets, unchanged: unchanged);
+  }
+
+  List<MediaItem> _batchToolTargets(Map<String, Object?> args) {
+    final pool = switch (args['scope']) {
+      'favorites' => _state.audioItems.where((item) => item.isFavorite),
+      'recent' || 'library' => _state.audioItems,
+      _ => _state.queueItems.where((item) => item.kind == MediaKind.audio),
+    };
+    return pool
+        .where((item) => item.mvVideoId == null && isAvailable(item))
+        .take(args['limit'] as int? ?? 5)
+        .toList();
+  }
+
+  Future<AgentReply> confirmSide(AgentSidePlan plan,
+      {void Function(String)? onProgress}) async {
+    if (!identical(plan, _pendingSide)) {
+      return const AgentReply('此预览已失效，请重新发起请求。');
+    }
+    _pendingSide = null;
+    if (plan._age.elapsed >= _confirmationLifetime) {
+      return const AgentReply('此预览已过期，请重新发起请求。');
+    }
+    for (final old in plan.items) {
+      final current = _state.mediaForId(old.id);
+      if (current == null ||
+          !isAvailable(current) ||
+          current.path != old.path ||
+          current.kind != old.kind ||
+          current.title != old.title ||
+          current.artist != old.artist ||
+          current.mvVideoId != old.mvVideoId ||
+          current.mvForAudioId != old.mvForAudioId ||
+          current.artworkPath != old.artworkPath ||
+          current.lyrics != old.lyrics) {
+        return const AgentReply('目标状态已变化，请重新发起请求。');
+      }
+    }
+    if (!plan._unchanged()) return const AgentReply('操作状态已变化，请重新确认。');
+    return plan._execute(onProgress);
   }
 
   AgentReply _runIntent(AgentIntent intent) {
@@ -736,9 +1017,9 @@ class AgentSession {
     final query = intent.query;
     final activeVideo = query?.resumableOnly == true ? _activeVideo : null;
     final library = _state.audioItems.followedBy(_state.videoItems);
-    final items =
-        query?.apply(library.where((item) => item.id != activeVideo?.id)) ??
-            const <MediaItem>[];
+    final items = _applyQuery(
+            query, library.where((item) => item.id != activeVideo?.id)) ??
+        const <MediaItem>[];
     if (query != null) {
       _previousQuery = query;
       if (items.isEmpty) {
@@ -806,7 +1087,7 @@ class AgentSession {
     bool replaceQueue = false,
     AgentQuery? query,
   }) {
-    _pending = null;
+    invalidatePending();
     return _restoreCandidates(_buildPreview(action, candidates,
         playlistName: playlistName, replaceQueue: replaceQueue, query: query));
   }
@@ -863,11 +1144,11 @@ class AgentSession {
           return AgentReply('「${item.title}」正在播放，无需续播。');
         }
         if (!const AgentQuery(resumableOnly: true)
-            .apply(items)
+            .apply(items, resumePosition: _state.resumePositionFor)
             .contains(item)) {
           return const AgentReply('这个视频没有可用的续播点，请重新查询。');
         }
-        startPosition = item.lastPosition;
+        startPosition = _state.resumePositionFor(item);
         summary = '从 ${formatDuration(startPosition)} 续播「${item.title}」。';
       case AgentAction.appendQueue:
         summary = '将 ${items.length} 项媒体追加到队列末尾。';
@@ -950,6 +1231,9 @@ class AgentSession {
       return _restoreCandidates(const AgentReply('此预览已失效，请重新发起请求。'));
     }
     _pending = null;
+    if (plan._age.elapsed >= _confirmationLifetime) {
+      return _restoreCandidates(const AgentReply('此预览已过期，请重新发起请求。'));
+    }
     return _restoreCandidates(_execute(plan));
   }
 
@@ -969,7 +1253,7 @@ class AgentSession {
     final query = plan._query;
     if (query != null &&
         !query.resumableOnly &&
-        query.apply(items).length != items.length) {
+        _applyQuery(query, items)!.length != items.length) {
       return const AgentReply('预览中的媒体已不再符合筛选条件，请重新查询并确认。');
     }
     final ids = items.map((item) => item.id);
@@ -997,10 +1281,11 @@ class AgentSession {
         if (_activeVideo?.id == item.id) {
           return AgentReply('「${item.title}」已经开始播放，无需续播。');
         }
-        if (const AgentQuery(resumableOnly: true).apply(items).isEmpty) {
+        if (_applyQuery(const AgentQuery(resumableOnly: true), items)!
+            .isEmpty) {
           return const AgentReply('这个视频没有可用的续播点，请重新选择。');
         }
-        if (item.lastPosition != plan.startPosition) {
+        if (_state.resumePositionFor(item) != plan.startPosition) {
           return _buildPreview(action, items,
               query: plan._query, confirmationText: '续播点已更新，请核对时间后再次确认。');
         }
@@ -1058,306 +1343,4 @@ class AgentSession {
         '已请求播放「${item.title}」。',
         openVideo: item.kind == MediaKind.video,
       );
-
-  /// 登记智能体可用的工具。
-  ///
-  /// 只读工具在循环里自动执行，用来在回答前查看媒体库；有副作用的动作
-  /// 只登记定义，执行仍走界面确认后的 [runTool]，模型不能凭一句话直接写入。
-  AgentToolRegistry _buildTools() {
-    final registry = AgentToolRegistry();
-    registry.register(AgentToolSpec(
-      name: 'search_library',
-      description: '按歌名、歌手、专辑或关键词查找媒体库，返回匹配数量和前几条摘要。只读。',
-      risk: AgentToolRisk.readOnly,
-      params: const <AgentParam>[
-        AgentParam(name: 'keyword', maxLength: 60),
-        AgentParam(name: 'title', maxLength: 60),
-        AgentParam(name: 'artist', maxLength: 60),
-        AgentParam(name: 'album', maxLength: 60),
-        AgentParam(
-          name: 'kind',
-          type: AgentParamType.enumeration,
-          values: <String>['audio', 'video'],
-        ),
-        AgentParam(
-          name: 'limit',
-          type: AgentParamType.integer,
-          minimum: 1,
-          maximum: 20,
-        ),
-      ],
-      execute: _searchLibraryTool,
-    ));
-    registry.register(AgentToolSpec(
-      name: 'library_info',
-      description: '查看媒体库规模、歌单名称、当前播放和睡眠定时。只读。',
-      risk: AgentToolRisk.readOnly,
-      execute: _libraryInfoTool,
-    ));
-
-    const titleArtist = <AgentParam>[
-      AgentParam(name: 'title', maxLength: 60),
-      AgentParam(name: 'artist', maxLength: 60),
-    ];
-    void sideEffect(
-      String name,
-      String description,
-      Future<AgentReply> Function(Map<String, Object?> args) body, {
-      List<AgentParam> params = const <AgentParam>[],
-    }) {
-      registry.register(AgentToolSpec(
-        name: name,
-        description: description,
-        risk: AgentToolRisk.sideEffect,
-        params: params,
-        execute: (args) async => AgentToolResult.ok(
-          const <String, Object?>{},
-          payload: await body(args),
-        ),
-      ));
-    }
-
-    sideEffect(
-      'sleep_timer',
-      '设置或取消睡眠定时（按分钟、小时或首数）。',
-      (args) async => _runSleepTimerTool(args),
-      params: const <AgentParam>[
-        AgentParam(
-            name: 'minutes',
-            type: AgentParamType.integer,
-            minimum: 1,
-            maximum: 1440),
-        AgentParam(
-            name: 'hours',
-            type: AgentParamType.integer,
-            minimum: 1,
-            maximum: 24),
-        AgentParam(
-            name: 'songs',
-            type: AgentParamType.integer,
-            minimum: 1,
-            maximum: 500),
-        AgentParam(name: 'cancel', type: AgentParamType.boolean),
-        AgentParam(name: 'finishCurrentSong', type: AgentParamType.boolean),
-      ],
-    );
-    sideEffect(
-      'app_version',
-      '回答忆光当前版本。',
-      (args) async => AgentReply(await _state.describeCurrentVersion()),
-    );
-    sideEffect(
-      'upgrade_app',
-      '检查并安装最新版本。',
-      (args) async => AgentReply(await _state.upgradeToLatest()),
-    );
-    sideEffect(
-      'change_cover',
-      '给一首歌换一张专辑封面。',
-      (args) async {
-        final target = _toolTarget(args);
-        if (target == null) {
-          return const AgentReply('想换哪首歌的封面？先播放它，或说出歌名。');
-        }
-        return await changeCover('', target: target) ??
-            const AgentReply('换封面失败。');
-      },
-      params: titleArtist,
-    );
-    sideEffect(
-      'lyrics_script',
-      '把一首歌的歌词换成繁体或简体。',
-      (args) async {
-        final target = _toolTarget(args);
-        if (target == null) {
-          return const AgentReply('想换哪首歌的歌词？先播放它，或说出歌名。');
-        }
-        return await convertLyricsScript(
-              '',
-              target: target,
-              traditional: args['traditional'] != false,
-            ) ??
-            const AgentReply('换歌词失败。');
-      },
-      params: const <AgentParam>[
-        AgentParam(name: 'title', maxLength: 60),
-        AgentParam(name: 'artist', maxLength: 60),
-        AgentParam(name: 'traditional', type: AgentParamType.boolean),
-      ],
-    );
-    sideEffect(
-      'calibrate_lyrics',
-      '打开一首歌的歌词校正。',
-      (args) async {
-        final target = _toolTarget(args);
-        if (target == null) {
-          return const AgentReply('想校正哪首歌的歌词？先播放它，或说出歌名。');
-        }
-        return await calibrateLyrics('', target: target) ??
-            const AgentReply('无法打开歌词校正。');
-      },
-      params: titleArtist,
-    );
-    sideEffect(
-      'find_mv',
-      '查询一首歌有没有 MV。',
-      (args) async {
-        final target = _toolTarget(args);
-        if (target == null) {
-          return const AgentReply('想查哪首歌的 MV？先播放它，或说出歌名。');
-        }
-        return await findMv('', target: target) ??
-            const AgentReply('查不到这首的 MV。');
-      },
-      params: titleArtist,
-    );
-    sideEffect(
-      'download_mv',
-      '下载一首歌的 MV 并关联到歌曲。',
-      (args) async {
-        final target = _toolTarget(args);
-        if (target == null) {
-          return const AgentReply('想下载哪首歌的 MV？先播放它，或说出歌名。');
-        }
-        return await downloadMv('', target: target) ??
-            const AgentReply('下载 MV 失败。');
-      },
-      params: titleArtist,
-    );
-    sideEffect(
-      'play_mv',
-      '播放一首歌的 MV。',
-      (args) async {
-        final target = _toolTarget(args);
-        if (target == null) {
-          return const AgentReply('想播放哪首歌的 MV？先播放它，或说出歌名。');
-        }
-        return playMv('', target: target) ?? const AgentReply('没有可播放的 MV。');
-      },
-      params: titleArtist,
-    );
-    sideEffect(
-      'batch_download_mv',
-      '批量下载多首歌的 MV。scope 可选 queue / recent / favorites / library。',
-      (args) async {
-        final scope = '${args['scope'] ?? 'queue'}';
-        final limit = (args['limit'] as int?) ?? 5;
-        final pool = switch (scope) {
-          'recent' => _state.audioItems.toList(),
-          'favorites' =>
-            _state.audioItems.where((item) => item.isFavorite).toList(),
-          'library' => _state.audioItems.toList(),
-          _ => _state.queueItems
-              .where((item) => item.kind == MediaKind.audio)
-              .toList(),
-        };
-        final songs = pool
-            .where((song) => song.mvVideoId == null)
-            .take(limit.clamp(1, 8))
-            .toList(growable: false);
-        if (songs.isEmpty) {
-          return const AgentReply('这些歌都已经有 MV 了，没有需要下载的。');
-        }
-        final summary = await _state.findMvForSongs(songs,
-            onProgress: registry.emitProgress);
-        return AgentReply(summary);
-      },
-      params: const <AgentParam>[
-        AgentParam(
-          name: 'scope',
-          type: AgentParamType.enumeration,
-          values: <String>['queue', 'recent', 'favorites', 'library'],
-        ),
-        AgentParam(
-          name: 'limit',
-          type: AgentParamType.integer,
-          minimum: 1,
-          maximum: 8,
-        ),
-      ],
-    );
-    sideEffect(
-      'search_device_files',
-      '在设备上按关键词搜索音频或视频文件，返回路径与是否已入库。',
-      (args) async {
-        final keyword = '${args['keyword'] ?? ''}'.trim();
-        if (keyword.isEmpty) return const AgentReply('要搜什么文件？给个关键词。');
-        return searchDeviceFilesByKeyword(keyword);
-      },
-      params: const <AgentParam>[
-        AgentParam(name: 'keyword', required: true, maxLength: 40),
-      ],
-    );
-    sideEffect(
-      'upgrade_mv_quality',
-      '把已下载的 MV 换成更清晰的版本。',
-      (args) async {
-        final target = _toolTarget(args);
-        if (target == null) {
-          return const AgentReply('要换哪首歌的 MV？先播放它，或说出歌名。');
-        }
-        return AgentReply(await _state.upgradeMv(target));
-      },
-      params: titleArtist,
-    );
-    return registry;
-  }
-
-  Future<AgentToolResult> _searchLibraryTool(Map<String, Object?> args) async {
-    final kind = switch (args['kind']) {
-      'audio' => MediaKind.audio,
-      'video' => MediaKind.video,
-      _ => null,
-    };
-    final query = AgentQuery(
-      keyword: args['keyword'] as String?,
-      title: args['title'] as String?,
-      artist: args['artist'] as String?,
-      album: args['album'] as String?,
-      kind: kind,
-      limit: (args['limit'] as int?) ?? 10,
-    );
-    final items = query.apply(_state.audioItems.followedBy(_state.videoItems));
-    return AgentToolResult.ok(<String, Object?>{
-      'total': items.length,
-      'items': <Map<String, Object?>>[
-        for (final item in items.take(8))
-          <String, Object?>{
-            'title': item.title,
-            'artist': item.artist,
-            'album': item.album,
-            'kind': item.kind.name,
-            'minutes': (item.duration.inSeconds / 60).round(),
-            'favorite': item.isFavorite,
-            'playCount': item.playCount,
-            'hasMv': (item.mvVideoId ?? '').isNotEmpty,
-            'available': isAvailable(item),
-          },
-      ],
-    });
-  }
-
-  Future<AgentToolResult> _libraryInfoTool(Map<String, Object?> args) async {
-    final current = _state.currentItem;
-    return AgentToolResult.ok(<String, Object?>{
-      'audioCount': _state.audioItems.length,
-      'videoCount': _state.videoItems.length,
-      'playlists': <Map<String, Object?>>[
-        for (final playlist in _state.playlists)
-          <String, Object?>{
-            'name': playlist.name,
-            'count': playlist.mediaIds.length,
-          },
-      ],
-      'nowPlaying': current == null
-          ? null
-          : <String, Object?>{
-              'title': current.title,
-              'artist': current.artist,
-              'kind': current.kind.name,
-              'playing': _state.isPlaying,
-            },
-      if (_state.sleepTimerActive) 'sleepTimer': _state.sleepTimerLabel,
-    });
-  }
 }

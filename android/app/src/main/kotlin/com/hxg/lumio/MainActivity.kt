@@ -279,6 +279,7 @@ class MainActivity : FlutterActivity() {
                     "savePartition" -> saveAppStatePartition(call.arguments, result)
                     "createBackup" -> createAppBackup(call.arguments, result)
                     "restoreLatestBackup" -> restoreLatestBackup(result)
+                    "commitRestore" -> commitAppBackup(call.arguments, result)
                     "latestBackup" -> latestBackup(result)
                     "transferStorage" -> transferStorage(result)
                     else -> result.notImplemented()
@@ -872,7 +873,6 @@ class MainActivity : FlutterActivity() {
         try {
             val value = arguments as? Map<*, *> ?: emptyMap<String, Any?>()
             val text = JSONObject(value).toString()
-            saveAppStatePartitions(value)
             val file = File(backupDirectory(), "lumio-backup-${System.currentTimeMillis()}.json")
             file.writeText(text)
             result.success(backupInfo(file))
@@ -890,7 +890,6 @@ class MainActivity : FlutterActivity() {
             }
             val text = file.readText()
             val value = LumioMetadataRepair.library(JSONObject(text).toMap())
-            saveAppStatePartitions(value)
             result.success(value)
         } catch (error: Exception) {
             result.error("restoreFailed", error.message ?: "Restore backup failed.", null)
@@ -899,6 +898,19 @@ class MainActivity : FlutterActivity() {
 
     private fun latestBackup(result: MethodChannel.Result) {
         result.success(latestBackupFile()?.let { backupInfo(it) })
+    }
+
+    private fun commitAppBackup(arguments: Any?, result: MethodChannel.Result) {
+        try {
+            val partitions = (arguments as Map<*, *>)["partitions"] as Map<*, *>
+            LumioPortableBackupPlugin.commitPartitions(appStateStorage(), appStatePartitions.associateWith { name ->
+                JSONObject(partitions[name] as Map<*, *>).toString()
+            })
+            result.success(null)
+        } catch (error: Exception) {
+            val code = if (error is LumioPortableBackupPlugin.Companion.RollbackFailed) "rollbackFailed" else "backupCommit"
+            result.error(code, error.message, null)
+        }
     }
 
     override fun onDestroy() {
@@ -1563,23 +1575,27 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun loadAppStatePartition(arguments: Any?, result: MethodChannel.Result) {
-        LumioPortableBackupPlugin.recover(appStateStorage())
-        val values = arguments as? Map<*, *> ?: emptyMap<String, Any?>()
-        val partition = values["partition"]?.toString().orEmpty()
-        val text = if (partition in appStatePartitions) {
-            appStateStorage().decodeString(partitionKey(partition))
-        } else {
-            null
-        }
-        if (text.isNullOrBlank()) {
-            result.success(null)
-            return
-        }
-
         try {
-            result.success(LumioMetadataRepair.library(JSONObject(text).toMap()))
+            val values = arguments as? Map<*, *> ?: emptyMap<String, Any?>()
+            val partition = values["partition"]?.toString().orEmpty()
+            if (partition !in appStatePartitions) {
+                result.error("invalidPartition", "Unknown app storage partition.", null)
+                return
+            }
+            val value = synchronized(LumioPortableBackupPlugin.Companion) {
+                val storage = appStateStorage()
+                LumioPortableBackupPlugin.recover(storage)
+                val key = partitionKey(partition)
+                if (!storage.containsKey(key)) null else {
+                    val text = checkNotNull(storage.decodeString(key)) { "应用分区存在但无法读取。" }
+                    LumioMetadataRepair.library(JSONObject(text).toMap())
+                }
+            }
+            result.success(value)
+        } catch (error: org.json.JSONException) {
+            result.error("malformed", "应用分区不是有效的 JSON 对象。", null)
         } catch (error: Exception) {
-            result.success(null)
+            result.error("loadFailed", error.message ?: "读取本地应用分区失败。", null)
         }
     }
 
@@ -1592,8 +1608,12 @@ class MainActivity : FlutterActivity() {
                 return
             }
             val value = values["value"] as? Map<*, *> ?: emptyMap<String, Any?>()
-            check(appStateStorage().encode(partitionKey(partition), JSONObject(value).toString())) {
-                "本地存储写入失败。"
+            synchronized(LumioPortableBackupPlugin.Companion) {
+                val storage = appStateStorage()
+                LumioPortableBackupPlugin.recover(storage)
+                check(storage.encode(partitionKey(partition), JSONObject(value).toString())) {
+                    "本地存储写入失败。"
+                }
             }
             result.success(null)
         } catch (error: Exception) {
@@ -2649,20 +2669,6 @@ class MainActivity : FlutterActivity() {
 
     private fun partitionKey(partition: String): String {
         return "state_$partition"
-    }
-
-    private fun saveAppStatePartitions(value: Map<*, *>) {
-        val libraryKeys = setOf("schemaVersion", "audioItems", "videoItems", "lyricLibrary", "lyricLibraryUndo")
-        val playlistKeys = setOf("schemaVersion", "playlists")
-        val session = value.filterKeys {
-            it?.toString() !in setOf("audioItems", "videoItems", "playlists", "lyricLibrary", "lyricLibraryUndo")
-        }
-        val library = value.filterKeys { it?.toString() in libraryKeys }
-        val playlists = value.filterKeys { it?.toString() in playlistKeys }
-        val storage = appStateStorage()
-        storage.encode(partitionKey("session"), JSONObject(session).toString())
-        storage.encode(partitionKey("library"), JSONObject(library).toString())
-        storage.encode(partitionKey("playlists"), JSONObject(playlists).toString())
     }
 
     private fun backupDirectory(): File {

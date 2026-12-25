@@ -65,7 +65,19 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
       }
       queue.async { [weak self] in
         guard let self else { return }
-        self.finish(result, value: self.loadJSON(from: self.partitionURL(partition)))
+        do {
+          let active = try self.activeStateDirectory()
+          let data = try Data(contentsOf: active.appendingPathComponent("\(partition).json"))
+          guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            self.finish(result, value: FlutterError(code: "malformed", message: "应用分区不是有效的 JSON 对象。", details: nil))
+            return
+          }
+          self.finish(result, value: object)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+          self.finish(result, value: nil)
+        } catch {
+          self.finish(result, value: self.storageError(error))
+        }
       }
     case "savePartition":
       guard let arguments = call.arguments as? [String: Any],
@@ -77,7 +89,9 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
       queue.async { [weak self] in
         guard let self else { return }
         do {
-          try self.writeJSON(value, to: self.partitionURL(partition))
+          let active = try self.activeStateDirectory()
+          try FileManager.default.createDirectory(at: active, withIntermediateDirectories: true)
+          try self.writeJSON(value, to: active.appendingPathComponent("\(partition).json"))
           self.finish(result, value: nil)
         } catch {
           self.finish(result, value: self.storageError(error))
@@ -104,7 +118,27 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
     case "restoreLatestBackup":
       queue.async { [weak self] in
         guard let self else { return }
-        self.finish(result, value: self.latestBackupURL().flatMap { self.loadJSON(from: $0) })
+        guard let url = self.latestBackupURL() else { self.finish(result, value: nil); return }
+        do {
+          let data = try Data(contentsOf: url)
+          guard data.count <= 256 * 1024 * 1024,
+                let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CocoaError(.fileReadCorruptFile)
+          }
+          self.finish(result, value: object)
+        } catch { self.finish(result, value: self.storageError(error)) }
+      }
+    case "commitRestore":
+      guard let parts = (call.arguments as? [String: Any])?["partitions"] as? [String: [String: Any]],
+            Set(parts.keys) == Set(["session", "library", "playlists"]) else {
+        result(invalidArguments("备份状态无效。")); return
+      }
+      queue.async { [weak self] in
+        guard let self else { return }
+        do {
+          try self.commitRestore(parts)
+          self.finish(result, value: nil)
+        } catch { self.finish(result, value: self.storageError(error)) }
       }
     case "latestBackup":
       queue.async { [weak self] in
@@ -131,18 +165,32 @@ final class LumioAppStoragePlugin: NSObject, FlutterPlugin {
     (arguments as? [String: Any])?["partition"] as? String
   }
 
-  private func partitionURL(_ partition: String) -> URL {
-    stateDirectory.appendingPathComponent("\(partition).json")
+  private var statePointer: URL { root.appendingPathComponent("active-state") }
+
+  private func activeStateDirectory() throws -> URL {
+    let name: String
+    do { name = try String(contentsOf: statePointer, encoding: .utf8) }
+    catch let error as CocoaError where error.code == .fileReadNoSuchFile { return stateDirectory }
+    guard name == "state-a" || name == "state-b" else { throw CocoaError(.fileReadCorruptFile) }
+    let active = root.appendingPathComponent(name, isDirectory: true)
+    for name in ["session", "library", "playlists"] {
+      do { _ = try active.appendingPathComponent("\(name).json").resourceValues(forKeys: [.fileSizeKey]) }
+      catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+        throw CocoaError(.fileReadCorruptFile)
+      }
+    }
+    return active
   }
 
-  private func loadJSON(from optionalURL: URL?) -> [String: Any]? {
-    guard let url = optionalURL,
-          let data = try? Data(contentsOf: url),
-          let value = try? JSONSerialization.jsonObject(with: data),
-          let dictionary = value as? [String: Any] else {
-      return nil
-    }
-    return dictionary
+  private func commitRestore(_ parts: [String: [String: Any]]) throws {
+    let active = try activeStateDirectory()
+    let next = active.lastPathComponent == "state-a" ? "state-b" : "state-a"
+    let staged = root.appendingPathComponent(next, isDirectory: true)
+    let manager = FileManager.default
+    if manager.fileExists(atPath: staged.path) { try manager.removeItem(at: staged) }
+    try manager.createDirectory(at: staged, withIntermediateDirectories: true)
+    for (name, value) in parts { try writeJSON(value, to: staged.appendingPathComponent("\(name).json")) }
+    try Data(next.utf8).write(to: statePointer, options: .atomic)
   }
 
   private func writeJSON(_ value: [String: Any], to url: URL) throws {

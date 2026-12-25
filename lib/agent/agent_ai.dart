@@ -2,7 +2,7 @@
 ///
 /// 规则解析器（AgentQueryParser）只认识固定的句式；开启智能辅助后，这里用
 /// 一次结构化调用理解更自由的说法，并支持「打开榜单」「在线下载」这类
-/// 规则解析器没有的动作。模型不可用或输出不合法时返回 null，交给规则解析。
+/// 规则解析器没有的动作。无效输出不会作为本地规则执行。
 library;
 
 import 'dart:convert';
@@ -29,7 +29,7 @@ class AgentCalibrateLyrics extends AgentSideAction {
   final String title;
 }
 
-/// 模型识别出的功能级动作：交给 AgentSession.runTool 执行。
+/// 模型识别出的功能级动作：交给会话校验并按风险分流。
 ///
 /// 与关键词匹配共用同一套执行函数，模型与兜底不会各做一份。
 class AgentToolCall extends AgentSideAction {
@@ -137,6 +137,12 @@ class AgentAiParser {
 - batch_download_mv：批量下载多首歌的 MV（scope=queue/recent/favorites/library，limit 1-8）
 - search_device_files：在设备上按关键词找音频或视频文件（keyword）
 - upgrade_mv_quality：把已下载的 MV 换成更清晰的版本
+- retry_local_storage：本机状态读取失败后重试读取，不从备份还原
+- retry_download_archive：下载记录读写失败后重试，不重新下载媒体
+- list_download_tasks：查询下载任务、状态与任务 ID
+- cancel_download_task：按任务 ID 取消运行中的下载（taskId）
+- retry_download_task：按任务 ID 重试失败、取消或中断的下载（taskId）
+- clear_finished_downloads：清理已完成下载记录，不删除媒体文件
 - reject：无法执行''';
 
   static const _fieldCatalog = '''
@@ -147,7 +153,8 @@ class AgentAiParser {
  "minMinutes": 数字, "maxMinutes": 数字, "playlistName":"歌单名",
  "playSelection": true/false, "chartKind":"hot" 或 "fresh" 或 "rising",
  "minutes": 数字, "hours": 数字, "songs": 数字, "cancel": true/false,
- "finishCurrentSong": true/false, "traditional": true/false,
+ "finishCurrentSong": true/false, "traditional": true/false, "scope":"批量范围",
+ "taskId":"下载任务 ID",
  "reply":"给用户的一句话（动作是 reject 或带副作用的动作时必填）"}''';
 
   static const _rules = '''
@@ -182,23 +189,17 @@ $_rules
     final type = '${raw['type'] ?? ''}'.trim().toLowerCase();
     switch (type) {
       case 'tool':
-        final name = _text(raw['tool']) ?? _text(raw['name']);
+        if (raw.keys
+            .any((key) => !const {'type', 'tool', 'args'}.contains(key))) {
+          return const AgentDecision.invalid('工具调用包含未声明字段。');
+        }
+        final name = _text(raw['tool']);
         if (name == null) {
           return const AgentDecision.invalid('type=tool 时缺少 tool 字段。');
         }
         final args = raw['args'];
-        if (args is String) {
-          try {
-            final decoded = jsonDecode(args);
-            if (decoded is! Map) {
-              return const AgentDecision.invalid('args 必须是 JSON 对象。');
-            }
-            return AgentDecision.tool(name, decoded.cast<String, Object?>());
-          } on FormatException {
-            return const AgentDecision.invalid('args 不是合法的 JSON。');
-          }
-        }
-        if (args != null && args is! Map) {
+        if (raw.containsKey('args') &&
+            (args is! Map || args.keys.any((key) => key is! String))) {
           return const AgentDecision.invalid('args 必须是 JSON 对象。');
         }
         return AgentDecision.tool(
@@ -212,6 +213,10 @@ $_rules
         return AgentDecision.answer(text);
       case 'reject':
         return AgentDecision.answer(_longText(raw['reply']) ?? '这条指令暂时无法执行。');
+      case '' || 'action':
+        break;
+      default:
+        return const AgentDecision.invalid('未知的决策类型。');
     }
     final command = _toCommand(raw, '');
     if (command == null) {
@@ -222,6 +227,100 @@ $_rules
 
   AgentAiCommand? _toCommand(Map<String, Object?> raw, String input) {
     final action = '${raw['action'] ?? ''}'.trim().toLowerCase();
+    final fields = switch (action) {
+      'reject' ||
+      'pause' ||
+      'resume' ||
+      'app_version' ||
+      'upgrade_app' ||
+      'retry_local_storage' ||
+      'retry_download_archive' ||
+      'clear_finished_downloads' =>
+        const <String>{},
+      'cancel_download_task' || 'retry_download_task' => const {'taskId'},
+      'open_charts' => const {'chartKind'},
+      'sleep_timer' => const {
+          'minutes',
+          'hours',
+          'songs',
+          'cancel',
+          'finishCurrentSong'
+        },
+      'lyrics_script' => const {'title', 'artist', 'traditional'},
+      'change_cover' ||
+      'calibrate_lyrics' ||
+      'find_mv' ||
+      'download_mv' ||
+      'play_mv' ||
+      'upgrade_mv_quality' ||
+      'download_online' =>
+        const {'title', 'artist'},
+      'batch_download_mv' => const {'scope', 'limit'},
+      'search_device_files' => const {'keyword', 'title'},
+      _ => const {
+          'title',
+          'artist',
+          'album',
+          'keyword',
+          'kind',
+          'favorites',
+          'unplayed',
+          'limit',
+          'sort',
+          'minMinutes',
+          'maxMinutes',
+          'playlistName',
+          'playSelection'
+        },
+    };
+    if (raw.entries.any((entry) =>
+        entry.value == null ||
+        (!const {'type', 'action', 'reply'}.contains(entry.key) &&
+            !fields.contains(entry.key)))) return null;
+    if (raw.containsKey('reply') && raw['reply'] is! String) return null;
+    if (raw.containsKey('chartKind') && _chartKind(raw['chartKind']) == null)
+      return null;
+    if (raw['limit'] case final int limit when limit > 50) return null;
+    // Reject explicitly malformed selectors instead of implicitly targeting the
+    // current track or silently broadening the selection to the whole library.
+    for (final key in [
+      'title',
+      'artist',
+      'album',
+      'keyword',
+      'playlistName',
+      'scope',
+      'taskId'
+    ]) {
+      if (raw.containsKey(key) && raw[key] != null && _text(raw[key]) == null)
+        return null;
+    }
+    for (final key in [
+      'traditional',
+      'cancel',
+      'finishCurrentSong',
+      'favorites',
+      'unplayed',
+      'playSelection'
+    ]) {
+      if (raw[key] != null && raw[key] is! bool) return null;
+    }
+    for (final key in [
+      'minutes',
+      'hours',
+      'songs',
+      'limit',
+      'minMinutes',
+      'maxMinutes'
+    ]) {
+      if (raw[key] != null && (raw[key] is! int || (raw[key] as int) < 1))
+        return null;
+    }
+    if (raw['kind'] != null && !const {'audio', 'video'}.contains(raw['kind']))
+      return null;
+    if (raw['sort'] != null &&
+        !const {'recent', 'mostPlayed', 'leastPlayed', 'library'}
+            .contains(raw['sort'])) return null;
     final replyText = _text(raw['reply']);
     final playlistName = _text(raw['playlistName']);
     switch (action) {
@@ -267,6 +366,19 @@ $_rules
         );
       case 'app_version':
       case 'upgrade_app':
+      case 'retry_local_storage':
+      case 'retry_download_archive':
+        return AgentAiCommand.side(AgentToolCall(action), reply: replyText);
+      case 'cancel_download_task':
+      case 'retry_download_task':
+        final taskId = _text(raw['taskId']);
+        if (taskId == null) return null;
+        return AgentAiCommand.side(
+          AgentToolCall(action, args: <String, Object?>{'taskId': taskId}),
+          reply: replyText,
+        );
+      case 'clear_finished_downloads':
+        return AgentAiCommand.side(AgentToolCall(action), reply: replyText);
       case 'upgrade_mv_quality':
         return AgentAiCommand.side(
           AgentToolCall(action, args: <String, Object?>{

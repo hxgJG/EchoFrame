@@ -16,7 +16,7 @@ extension PlaylistState on LumioAppState {
       mediaIds: mediaIds.where((id) => _findItem(id) != null).toSet().toList(),
       updatedAt: now,
     );
-    _playlists = <Playlist>[playlist, ..._playlists];
+    _playlistsStore.replace(<Playlist>[playlist, ..._playlists]);
     _savePlaylists();
     _notify();
     return playlist;
@@ -27,27 +27,27 @@ extension PlaylistState on LumioAppState {
     if (trimmed.isEmpty) {
       return;
     }
-    _playlists = _playlists
+    _playlistsStore.replace(_playlists
         .map(
           (playlist) => playlist.id == playlistId
               ? playlist.copyWith(name: trimmed, updatedAt: DateTime.now())
               : playlist,
         )
-        .toList(growable: false);
+        .toList(growable: false));
     _savePlaylists();
     _notify();
   }
 
   void deletePlaylist(String playlistId) {
-    _playlists = _playlists
+    _playlistsStore.replace(_playlists
         .where((playlist) => playlist.id != playlistId)
-        .toList(growable: false);
+        .toList(growable: false));
     _savePlaylists();
     _notify();
   }
 
   void addToPlaylist(String playlistId, String mediaId) {
-    _playlists = _playlists.map((playlist) {
+    _playlistsStore.replace(_playlists.map((playlist) {
       if (playlist.id != playlistId || playlist.mediaIds.contains(mediaId)) {
         return playlist;
       }
@@ -55,7 +55,7 @@ extension PlaylistState on LumioAppState {
         mediaIds: <String>[...playlist.mediaIds, mediaId],
         updatedAt: DateTime.now(),
       );
-    }).toList(growable: false);
+    }).toList(growable: false));
     _savePlaylists();
     _notify();
   }
@@ -66,7 +66,7 @@ extension PlaylistState on LumioAppState {
       return;
     }
     var changed = false;
-    _playlists = _playlists.map((playlist) {
+    _playlistsStore.replace(_playlists.map((playlist) {
       if (playlist.id != playlistId) {
         return playlist;
       }
@@ -76,7 +76,7 @@ extension PlaylistState on LumioAppState {
       }
       changed = true;
       return playlist.copyWith(mediaIds: nextIds, updatedAt: DateTime.now());
-    }).toList(growable: false);
+    }).toList(growable: false));
     if (!changed) {
       return;
     }
@@ -85,7 +85,7 @@ extension PlaylistState on LumioAppState {
   }
 
   void removeFromPlaylist(String playlistId, String mediaId) {
-    _playlists = _playlists.map((playlist) {
+    _playlistsStore.replace(_playlists.map((playlist) {
       if (playlist.id != playlistId) {
         return playlist;
       }
@@ -95,7 +95,7 @@ extension PlaylistState on LumioAppState {
             .toList(growable: false),
         updatedAt: DateTime.now(),
       );
-    }).toList(growable: false);
+    }).toList(growable: false));
     _savePlaylists();
     _notify();
   }
@@ -106,7 +106,7 @@ extension PlaylistState on LumioAppState {
       return;
     }
     var changed = false;
-    _playlists = _playlists.map((playlist) {
+    _playlistsStore.replace(_playlists.map((playlist) {
       if (playlist.id != playlistId) {
         return playlist;
       }
@@ -118,7 +118,7 @@ extension PlaylistState on LumioAppState {
       }
       changed = true;
       return playlist.copyWith(mediaIds: nextIds, updatedAt: DateTime.now());
-    }).toList(growable: false);
+    }).toList(growable: false));
     if (!changed) {
       return;
     }
@@ -127,7 +127,7 @@ extension PlaylistState on LumioAppState {
   }
 
   void reorderPlaylistItems(String playlistId, int oldIndex, int newIndex) {
-    _playlists = _playlists.map((playlist) {
+    _playlistsStore.replace(_playlists.map((playlist) {
       if (playlist.id != playlistId) {
         return playlist;
       }
@@ -137,7 +137,7 @@ extension PlaylistState on LumioAppState {
       }
       _reorder(mediaIds, oldIndex, newIndex);
       return playlist.copyWith(mediaIds: mediaIds, updatedAt: DateTime.now());
-    }).toList(growable: false);
+    }).toList(growable: false));
     _savePlaylists();
     _notify();
   }

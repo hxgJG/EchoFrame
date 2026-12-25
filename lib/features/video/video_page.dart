@@ -179,7 +179,8 @@ class _VideoList extends StatelessWidget {
           ...state.videoItems.map(
             (item) => MediaTile(
               item: item,
-              badge: item.mvForAudioId == null ? null : 'MV',
+              resumePosition: state.resumePositionFor(item),
+              badge: state.playableMvPartner(item) == null ? null : 'MV',
               onTap: () {
                 state.play(item);
                 _openNowPlaying(context, state);
@@ -296,7 +297,8 @@ class _VideoMenu extends StatelessWidget {
           case 'deleteFile':
             await _deleteVideoFile(context, state, item);
           case 'detail':
-            await _showMediaDetail(context, item);
+            await _showMediaDetail(
+                context, item, state.resumePositionFor(item));
         }
       },
     );
@@ -441,12 +443,13 @@ Future<String?> _showVideoFileInput(
   return trimmed == null || trimmed.isEmpty ? null : trimmed;
 }
 
-Future<void> _showMediaDetail(BuildContext context, MediaItem item) {
+Future<void> _showMediaDetail(
+    BuildContext context, MediaItem item, Duration resume) {
   return showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
       title: const Text('视频详情'),
-      content: SelectableText(_mediaDetailText(item)),
+      content: SelectableText(_mediaDetailText(item, resume)),
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
@@ -457,7 +460,7 @@ Future<void> _showMediaDetail(BuildContext context, MediaItem item) {
   );
 }
 
-String _mediaDetailText(MediaItem item) {
+String _mediaDetailText(MediaItem item, Duration resume) {
   final rows = <String>[
     '标题：${item.title}',
     '来源/作者：${item.artist}',
@@ -466,8 +469,7 @@ String _mediaDetailText(MediaItem item) {
     if (item.resolution != null) '分辨率：${item.resolution}',
     if (item.formatLabel != null) '格式：${item.formatLabel}',
     if (item.fileSizeLabel != null) '大小：${item.fileSizeLabel}',
-    if (item.lastPosition > Duration.zero)
-      '续播位置：${formatDuration(item.lastPosition)}',
+    if (resume > Duration.zero) '续播位置：${formatDuration(resume)}',
     '文件夹：${item.folder}',
     '路径：${item.path}',
   ];
@@ -582,6 +584,7 @@ class _FolderList extends StatelessWidget {
                   .map(
                     (item) => MediaTile(
                       item: item,
+                      resumePosition: state.resumePositionFor(item),
                       onTap: () {
                         state.play(item);
                         _openNowPlaying(context, state);

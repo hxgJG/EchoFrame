@@ -164,8 +164,7 @@ class AgentToolRegistry {
 
   /// 按工具定义校验并归一化参数。
   ///
-  /// 未知参数不报错也不透传，避免模型幻觉字段直接影响业务；
-  /// 缺失必填、类型不符、越界和枚举之外的取值会形成可修复的错误列表。
+  /// 未知参数、显式空值、缺失必填、类型不符和越界均拒绝。
   AgentArgCheck validate(String name, Map<String, Object?> raw) {
     final spec = _specs[name];
     if (spec == null) {
@@ -173,12 +172,20 @@ class AgentToolRegistry {
         '未知工具「$name」。',
       ]);
     }
-    final errors = <String>[];
+    final allowed = spec.params.map((param) => param.name).toSet();
+    final errors = <String>[
+      for (final key in raw.keys)
+        if (!allowed.contains(key)) '未知参数「$key」。',
+    ];
     final args = <String, Object?>{};
     for (final param in spec.params) {
       final value = raw[param.name];
-      if (value == null || (value is String && value.trim().isEmpty)) {
+      if (!raw.containsKey(param.name)) {
         if (param.required) errors.add('缺少必填参数「${param.name}」。');
+        continue;
+      }
+      if (value == null || (value is String && value.trim().isEmpty)) {
+        errors.add('参数「${param.name}」不能为空。');
         continue;
       }
       switch (param.type) {

@@ -148,12 +148,14 @@ class MediaTile extends StatelessWidget {
     this.trailing,
     this.showMeta = true,
     this.badge,
+    this.resumePosition,
   });
 
   final MediaItem item;
   final VoidCallback onTap;
   final Widget? trailing;
   final bool showMeta;
+  final Duration? resumePosition;
 
   /// 标题后的小角标，例如「MV」。
   final String? badge;
@@ -204,7 +206,9 @@ class MediaTile extends StatelessWidget {
               ],
             ),
       subtitle: Text(
-        showMeta ? item.subtitle : formatDuration(item.duration),
+        showMeta
+            ? item.subtitleWithResume(resumePosition ?? item.lastPosition)
+            : formatDuration(item.duration),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: textTheme.bodySmall?.copyWith(
