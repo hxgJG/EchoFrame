@@ -3,6 +3,7 @@ package com.hxg.lumio
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.KeyEvent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -101,8 +102,36 @@ class LumioPlaybackService : MediaSessionService() {
         player.addListener(playerListener)
         crossfadePlayer.addListener(crossfadePlayerListener)
         mediaSession = MediaSession.Builder(this, player).build()
+        mediaSession?.let { LumioMediaButtonGuard.install(it) { intent -> handleOrphanedMediaButton(intent) } }
         activeInstance = this
         reconcileSpectrum()
+    }
+
+    private fun handleOrphanedMediaButton(intent: android.content.Intent): Boolean {
+        @Suppress("DEPRECATION")
+        val event = intent.getParcelableExtra<KeyEvent>(android.content.Intent.EXTRA_KEY_EVENT)
+            ?: return true
+        if (event.action != KeyEvent.ACTION_DOWN) return true
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_HEADSETHOOK -> {
+                if (player.playWhenReady) player.pause() else {
+                    if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
+                    player.play()
+                }
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
+                player.play()
+            }
+            KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_STOP -> player.pause()
+            KeyEvent.KEYCODE_MEDIA_NEXT,
+            KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD -> player.seekToNextMediaItem()
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+            KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD -> player.seekToPreviousMediaItem()
+        }
+        return true
     }
 
     override fun onGetSession(
