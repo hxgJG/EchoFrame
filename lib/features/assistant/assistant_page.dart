@@ -82,6 +82,7 @@ class _AssistantPageState extends State<AssistantPage> {
   String? _attachmentStatus;
   bool _thinking = false;
   bool _submitting = false;
+  String? _operationStatus;
   int _turn = 0;
   bool _activeTurn(int turn) => mounted && _turn == turn;
   final _history = const AssistantHistoryStore();
@@ -224,7 +225,12 @@ class _AssistantPageState extends State<AssistantPage> {
       _setThinking(false);
       _appendMessage('处理这条指令时出错：${_describeError(error)}');
     } finally {
-      if (_activeTurn(turn)) _submitting = false;
+      if (_activeTurn(turn)) {
+        _submitting = false;
+        if (_operationStatus != null) {
+          setState(() => _operationStatus = null);
+        }
+      }
     }
   }
 
@@ -255,6 +261,8 @@ class _AssistantPageState extends State<AssistantPage> {
         await _commitReply(request, reply);
         return;
       }
+    } else if (mounted) {
+      setState(() => _operationStatus = '正在理解你的指令…');
     }
     final deviceReply = await _session.searchDeviceFiles(request);
     if (!_activeTurn(turn)) return;
@@ -600,6 +608,7 @@ class _AssistantPageState extends State<AssistantPage> {
     ++_turn;
     _submitting = false;
     _setThinking(false);
+    _operationStatus = null;
     final reply = _session.cancel(edit: edit);
     _showReply(reply);
     if (edit) {
@@ -618,6 +627,7 @@ class _AssistantPageState extends State<AssistantPage> {
     setState(() {
       _messages.clear();
       _thinking = false;
+      _operationStatus = null;
       _attachments.clear();
       _attachmentStatus = null;
       _reply = null;
@@ -645,10 +655,16 @@ class _AssistantPageState extends State<AssistantPage> {
   Future<void> _confirmSide(AgentSidePlan plan) async {
     if (_submitting || !identical(_reply?.sidePlan, plan)) return;
     final turn = _turn;
-    setState(() => _reply = null);
+    setState(() {
+      _reply = null;
+      _submitting = true;
+      _operationStatus = '正在处理，请稍候…';
+    });
     try {
       final reply = await _session.confirmSide(plan, onProgress: (message) {
-        if (_activeTurn(turn)) _appendMessage(message);
+        if (_activeTurn(turn) && mounted) {
+          setState(() => _operationStatus = message);
+        }
       });
       if (!_activeTurn(turn)) return;
       _showReply(reply);
@@ -656,6 +672,13 @@ class _AssistantPageState extends State<AssistantPage> {
       _persistHistory();
     } on Object catch (error) {
       if (_activeTurn(turn)) _appendMessage('操作失败：${_describeError(error)}');
+    } finally {
+      if (_activeTurn(turn)) {
+        setState(() {
+          _submitting = false;
+          _operationStatus = null;
+        });
+      }
     }
   }
 
@@ -681,7 +704,7 @@ class _AssistantPageState extends State<AssistantPage> {
               _attachmentStatus != null)
             IconButton(
               tooltip: '新会话',
-              onPressed: _clear,
+              onPressed: _submitting ? null : _clear,
               icon: const Icon(Icons.add_comment_outlined),
             ),
           if (widget.isHome) HomeModeButton(state: widget.state),
@@ -790,7 +813,8 @@ class _AssistantPageState extends State<AssistantPage> {
   }
 
   Widget _buildConversation(BuildContext context, AgentReply? reply) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Column(
       children: [
         Expanded(
@@ -846,6 +870,33 @@ class _AssistantPageState extends State<AssistantPage> {
                 label: const Text('打开播放器'),
               );
             },
+          ),
+        if (_operationStatus case final status?)
+          Semantics(
+            liveRegion: true,
+            label: status,
+            excludeSemantics: true,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: Row(
+                children: [
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      status,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
@@ -927,6 +978,7 @@ class _AssistantPageState extends State<AssistantPage> {
                   valueListenable: _input,
                   builder: (context, value, _) {
                     final canSend = !_thinking &&
+                        !_submitting &&
                         (value.text.trim().isNotEmpty ||
                             _attachments.isNotEmpty) &&
                         _attachmentStatus == null;
