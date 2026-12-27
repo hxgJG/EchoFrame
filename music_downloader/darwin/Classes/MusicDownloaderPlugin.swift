@@ -181,7 +181,9 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
         // The site builds its download with a script-triggered navigation, which WebKit
         // blocks without a user gesture. The page script reads the signed file address and
         // hands it over, so the download starts from the app instead.
-        self.startSignedDownload(status as? String, web: web)
+        if #available(iOS 14.5, macOS 11.3, *) {
+          self.startSignedDownload(status as? String, web: web)
+        }
       }
     }
   }
@@ -216,6 +218,7 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     }
   }
 
+  @available(iOS 14.5, macOS 11.3, *)
   private func startSignedDownload(_ status: String?, web: WKWebView) {
     guard let status, status.hasPrefix("download:"),
           let url = URL(string: String(status.dropFirst("download:".count))),

@@ -82,8 +82,13 @@ class SettingsPage extends StatelessWidget {
                               SettingsCategory.library,
                               Icons.video_library_outlined,
                               '${state.audioCount} 首音乐 · ${state.videoCount} 个视频 · 扫描与歌词管理'),
-                          _category(context, SettingsCategory.backup,
-                              Icons.backup_outlined, '导出、导入、本机备份与云端备份'),
+                          _category(
+                              context,
+                              SettingsCategory.backup,
+                              Icons.backup_outlined,
+                              state.portableBackupSupported
+                                  ? '导出、导入、本机备份与云端备份'
+                                  : '创建与恢复本机备份'),
                           _entry(
                               title: '下载管理',
                               subtitle: state.downloadTasks.isEmpty
