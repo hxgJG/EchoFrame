@@ -89,7 +89,8 @@ extension MediaQueryState on LumioAppState {
         : <String, MediaItem>{...index, ..._transientMedia};
   }
 
-  MediaItem? _findItem(String mediaId) => _mediaById[mediaId];
+  MediaItem? _findItem(String mediaId) =>
+      _transientMedia[mediaId] ?? _libraryStore.byId[mediaId];
 
   /// Backup placeholders retain both IDs, but are not playback targets.
   MediaItem? playableMvPartner(MediaItem item) {

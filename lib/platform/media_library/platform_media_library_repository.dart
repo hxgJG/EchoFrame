@@ -127,7 +127,7 @@ class PlatformMediaLibraryRepository implements MediaLibraryRepository {
 
   @override
   Future<void> cancelScan() async {
-    if (!_isSupportedPlatform) {
+    if (!Platform.isAndroid && !Platform.isMacOS) {
       return;
     }
     try {
@@ -220,6 +220,8 @@ class PlatformMediaLibraryRepository implements MediaLibraryRepository {
         audioItems: _parseItems(raw['audioItems'], MediaKind.audio),
         videoItems: _parseItems(raw['videoItems'], MediaKind.video),
         message: message,
+        partial: raw['partial'] == true || Platform.operatingSystem == 'ohos',
+        authoritativeKinds: _parseScanKinds(raw['authoritativeKinds']),
       );
     } on PlatformException catch (error) {
       return MediaLibraryScanResult(
@@ -234,6 +236,16 @@ class PlatformMediaLibraryRepository implements MediaLibraryRepository {
         message: '当前平台尚未注册媒体库扫描插件。',
       );
     }
+  }
+
+  Set<MediaKind> _parseScanKinds(Object? raw) {
+    if (raw is! List) {
+      return const <MediaKind>{MediaKind.audio, MediaKind.video};
+    }
+    return <MediaKind>{
+      if (raw.contains('audio')) MediaKind.audio,
+      if (raw.contains('video')) MediaKind.video,
+    };
   }
 
   Future<MediaLibraryScanResult> restoreLastScan() async {

@@ -6,6 +6,8 @@ class PlatformCapabilities {
     this.supportsSubtitleEditing = false,
     this.supportsSubtitleExport = false,
     this.supportsFileImport = false,
+    this.supportsScanCancel = false,
+    this.supportsMediaPermissionSettings = false,
     required this.supportsFolderPicker,
     required this.supportsPersistentFolderAccess,
     required this.supportsFileRename,
@@ -26,6 +28,7 @@ class PlatformCapabilities {
   factory PlatformCapabilities.current() {
     if (Platform.isMacOS) {
       return const PlatformCapabilities(
+        supportsScanCancel: true,
         supportsSubtitlePreview: true,
         supportsSubtitleEditing: true,
         supportsSubtitleExport: true,
@@ -69,6 +72,8 @@ class PlatformCapabilities {
     }
     if (Platform.isAndroid) {
       return const PlatformCapabilities(
+        supportsScanCancel: true,
+        supportsMediaPermissionSettings: true,
         supportsFolderPicker: false,
         supportsPersistentFolderAccess: false,
         supportsFileRename: true,
@@ -106,6 +111,8 @@ class PlatformCapabilities {
   }
 
   final bool supportsFileImport;
+  final bool supportsScanCancel;
+  final bool supportsMediaPermissionSettings;
   final bool supportsFolderPicker;
   final bool supportsSubtitlePreview;
   final bool supportsSubtitleEditing;

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../app/app_command.dart';
 import '../../app/app_state.dart';
 
 /// 把媒体加入播放列表：没有歌单时先引导新建，返回被加入的歌单名。
@@ -12,6 +13,7 @@ Future<String?> showPlaylistPicker(
   if (ids.isEmpty) {
     return null;
   }
+  final messenger = ScaffoldMessenger.of(context);
   if (state.playlists.isEmpty) {
     final name = await showPlaylistNameDialog(
       context,
@@ -21,10 +23,12 @@ Future<String?> showPlaylistPicker(
     if (name == null) {
       return null;
     }
-    state.createPlaylist(name);
-    final created = state.playlists.first;
-    state.addManyToPlaylist(created.id, ids);
-    return created.name;
+    final result = await state.createPlaylist(name, mediaIds: ids);
+    if (!result.ok) {
+      messenger.showSnackBar(SnackBar(content: Text(result.message)));
+      return null;
+    }
+    return name;
   }
 
   final playlistId = await showDialog<String>(
@@ -45,8 +49,17 @@ Future<String?> showPlaylistPicker(
     return null;
   }
   final playlist =
-      state.playlists.firstWhere((value) => value.id == playlistId);
-  state.addManyToPlaylist(playlist.id, ids);
+      state.playlists.where((value) => value.id == playlistId).firstOrNull;
+  if (playlist == null) {
+    messenger.showSnackBar(const SnackBar(content: Text('这个歌单已经不在了。')));
+    return null;
+  }
+  final AppCommandResult result =
+      await state.addManyToPlaylist(playlist.id, ids);
+  if (!result.ok) {
+    messenger.showSnackBar(SnackBar(content: Text(result.message)));
+    return null;
+  }
   return playlist.name;
 }
 

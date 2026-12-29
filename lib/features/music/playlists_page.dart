@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../../app/app_command.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../core/models/media_item.dart';
@@ -149,9 +152,8 @@ class PlaylistsPage extends StatelessWidget {
       title: '新建播放列表',
       confirmLabel: '创建',
     );
-    if (name != null) {
-      state.createPlaylist(name);
-    }
+    if (name == null || !context.mounted) return;
+    await _applyPlaylistCommand(context, state.createPlaylist(name));
   }
 
   Future<void> _renamePlaylist(
@@ -164,9 +166,9 @@ class PlaylistsPage extends StatelessWidget {
       confirmLabel: '保存',
       initialValue: playlist.name,
     );
-    if (name != null) {
-      state.renamePlaylist(playlist.id, name);
-    }
+    if (name == null || !context.mounted) return;
+    await _applyPlaylistCommand(
+        context, state.renamePlaylist(playlist.id, name));
   }
 
   Future<void> _confirmDeletePlaylist(
@@ -190,8 +192,8 @@ class PlaylistsPage extends StatelessWidget {
         ],
       ),
     );
-    if (confirmed == true) {
-      state.deletePlaylist(playlist.id);
+    if (confirmed == true && context.mounted) {
+      await _applyPlaylistCommand(context, state.deletePlaylist(playlist.id));
     }
   }
 
@@ -218,11 +220,25 @@ class PlaylistsPage extends StatelessWidget {
         ],
       ),
     );
-    if (confirmed == true) {
-      state.removeManyFromPlaylist(
-        playlist.id,
-        items.map((item) => item.id),
+    if (confirmed == true && context.mounted) {
+      await _applyPlaylistCommand(
+        context,
+        state.removeManyFromPlaylist(
+          playlist.id,
+          items.map((item) => item.id),
+        ),
       );
+    }
+  }
+
+  Future<void> _applyPlaylistCommand(
+    BuildContext context,
+    Future<AppCommandResult> command,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final result = await command;
+    if (!result.ok) {
+      messenger.showSnackBar(SnackBar(content: Text(result.message)));
     }
   }
 }
@@ -344,7 +360,16 @@ class _PlaylistReorderList extends StatelessWidget {
       buildDefaultDragHandles: false,
       itemCount: items.length,
       onReorder: (oldIndex, newIndex) {
-        state.reorderPlaylistItems(playlist.id, oldIndex, newIndex);
+        final messenger = ScaffoldMessenger.of(context);
+        unawaited(
+          state
+              .reorderPlaylistItems(playlist.id, oldIndex, newIndex)
+              .then((result) {
+            if (!result.ok) {
+              messenger.showSnackBar(SnackBar(content: Text(result.message)));
+            }
+          }),
+        );
       },
       itemBuilder: (context, index) {
         final item = items[index];
@@ -356,7 +381,17 @@ class _PlaylistReorderList extends StatelessWidget {
           trailing: _ReorderableMediaActions(
             index: index,
             removeTooltip: '从播放列表移除',
-            onRemove: () => state.removeFromPlaylist(playlist.id, item.id),
+            onRemove: () {
+              final messenger = ScaffoldMessenger.of(context);
+              unawaited(
+                state.removeFromPlaylist(playlist.id, item.id).then((result) {
+                  if (!result.ok) {
+                    messenger
+                        .showSnackBar(SnackBar(content: Text(result.message)));
+                  }
+                }),
+              );
+            },
           ),
         );
       },

@@ -144,41 +144,46 @@ extension PersistenceState on LumioAppState {
     if (_disposed || revision != _storageRevision) {
       throw StateError('本地数据已变化，请重新选择并确认备份。');
     }
+    restoreBusy.value = true;
     try {
-      final storage = _appStorageRepository;
-      if (portable) {
-        await PortableBackupRepository().commit(snapshot);
-      } else if (storage is TransactionalAppStorageRepository) {
-        await (storage as TransactionalAppStorageRepository)
-            .commitRestore(snapshot);
-      } else {
-        throw UnsupportedError('当前存储服务不支持事务恢复。');
+      try {
+        final storage = _appStorageRepository;
+        if (portable) {
+          await PortableBackupRepository().commit(snapshot);
+        } else if (storage is TransactionalAppStorageRepository) {
+          await (storage as TransactionalAppStorageRepository)
+              .commitRestore(snapshot);
+        } else {
+          throw UnsupportedError('当前存储服务不支持事务恢复。');
+        }
+      } on PlatformException catch (error) {
+        if (error.code == 'rollbackFailed') _restoreWriteBlocked = true;
+        rethrow;
       }
-    } on PlatformException catch (error) {
-      if (error.code == 'rollbackFailed') _restoreWriteBlocked = true;
-      rethrow;
+      onCommitted?.call();
+      _restoreDeferredWrites.clear();
+      _storageReads = const {};
+      _storageReady = true;
+      _restoreWriteBlocked = false;
+      if (_disposed) return;
+      ++_playbackEpoch;
+      _interruptionController.cancelPendingResume();
+      _stopPositionTimer();
+      try {
+        await _playbackRepository.stop();
+      } catch (_) {
+        // Disk is already committed. Reload playback when the user resumes.
+      }
+      if (_disposed) return;
+      _videoTextureId = null;
+      _videoAspectRatio = null;
+      _playbackError = null;
+      _applyPersistedState(snapshot);
+      lyricChanges.value++;
+      subtitleChanges.value++;
+    } finally {
+      restoreBusy.value = false;
     }
-    onCommitted?.call();
-    _restoreDeferredWrites.clear();
-    _storageReads = const {};
-    _storageReady = true;
-    _restoreWriteBlocked = false;
-    if (_disposed) return;
-    ++_playbackEpoch;
-    _interruptionController.cancelPendingResume();
-    _stopPositionTimer();
-    try {
-      await _playbackRepository.stop();
-    } catch (_) {
-      // Disk is already committed. Reload playback when the user resumes.
-    }
-    if (_disposed) return;
-    _videoTextureId = null;
-    _videoAspectRatio = null;
-    _playbackError = null;
-    _applyPersistedState(snapshot);
-    lyricChanges.value++;
-    subtitleChanges.value++;
   }
 
   Future<void> _restorePersistedState() async {
@@ -252,15 +257,15 @@ extension PersistenceState on LumioAppState {
       return;
     }
     result = await _fingerprintLyricScan(result);
-    _applyScanResult(result, emptyCompletedMessage: '');
+    final playlistsRemapped =
+        _applyScanResult(result, emptyCompletedMessage: '');
     _libraryStatusMessage =
         '已恢复上次扫描：${_audioItems.length} 首音频、${_videoItems.length} 个视频。';
-    _saveState(
-      partitions: const <AppStoragePartition>{
-        AppStoragePartition.session,
-        AppStoragePartition.library,
-      },
-    );
+    _saveState(partitions: <AppStoragePartition>{
+      AppStoragePartition.session,
+      AppStoragePartition.library,
+      if (playlistsRemapped) AppStoragePartition.playlists,
+    });
     _notify();
   }
 
@@ -312,6 +317,11 @@ extension PersistenceState on LumioAppState {
         .where((query) => query.trim().isNotEmpty)
         .take(LumioAppState.maxRecentSearches)
         .toList(growable: false);
+    final seenHistory = <String>{};
+    _playbackHistoryIds = <String>[
+      for (final id in _asStringList(json['playbackHistoryIds']))
+        if (validMediaIds.contains(id) && seenHistory.add(id)) id,
+    ].take(LumioAppState.maxPlaybackHistory).toList(growable: false);
     final settings = json['settings'];
     if (settings is Map<Object?, Object?>) {
       _settingsStore.update((current) =>
@@ -382,14 +392,19 @@ extension PersistenceState on LumioAppState {
         !_lyricLibraryReady ||
         _portableBackupBusy ||
         _isStorageReadOnly ||
-        _storageRetrying ||
-        _currentItem == null) return;
-    _recordPosition();
-    await _queueStateSave({AppStoragePartition.session}, checked: false);
+        _storageRetrying) return;
+    final pending = _takePendingSavePartitions();
+    if (_currentItem == null && pending.isEmpty) return;
+    if (_currentItem != null) _recordPosition();
+    await _queueStateSave(
+      <AppStoragePartition>{AppStoragePartition.session, ...pending},
+      checked: false,
+    );
   }
 
   Future<void> prepareForApplicationUpdate() async {
     if (_portableBackupBusy) throw StateError('备份或恢复尚未结束，请稍后更新。');
+    _cancelPendingSavePartitions();
     _recordPosition();
     await _queueStateSave(LumioAppState._allStoragePartitions, checked: true);
   }
@@ -400,12 +415,51 @@ extension PersistenceState on LumioAppState {
     },
   }) {
     _storageRevision++;
-    if (_isStorageReadOnly || _storageRetrying) return;
     if (_portableBackupBusy) {
+      _restoreDeferredWrites.addAll(_takePendingSavePartitions());
       _restoreDeferredWrites.addAll(partitions);
       return;
     }
+    if (_isStorageReadOnly || _storageRetrying) return;
     unawaited(_queueStateSave(partitions, checked: false));
+  }
+
+  /// 合批非关键保存，避免连续收藏或播放计数逐次构造整库快照。
+  void _scheduleSave({
+    Set<AppStoragePartition> partitions = const <AppStoragePartition>{
+      AppStoragePartition.session,
+    },
+  }) {
+    _storageRevision++;
+    if (_portableBackupBusy) {
+      _restoreDeferredWrites.addAll(_takePendingSavePartitions());
+      _restoreDeferredWrites.addAll(partitions);
+      return;
+    }
+    if (_isStorageReadOnly || _storageRetrying) return;
+    _pendingSavePartitions.addAll(partitions);
+    _pendingSaveTimer?.cancel();
+    _pendingSaveTimer = Timer(const Duration(milliseconds: 120), () {
+      _pendingSaveTimer = null;
+      final pending = <AppStoragePartition>{..._pendingSavePartitions};
+      _pendingSavePartitions.clear();
+      if (_disposed || pending.isEmpty) return;
+      unawaited(_queueStateSave(pending, checked: false));
+    });
+  }
+
+  Set<AppStoragePartition> _takePendingSavePartitions() {
+    _pendingSaveTimer?.cancel();
+    _pendingSaveTimer = null;
+    final pending = <AppStoragePartition>{..._pendingSavePartitions};
+    _pendingSavePartitions.clear();
+    return pending;
+  }
+
+  void _cancelPendingSavePartitions() {
+    _pendingSaveTimer?.cancel();
+    _pendingSaveTimer = null;
+    _pendingSavePartitions.clear();
   }
 
   Future<void> _queueStateSave(Set<AppStoragePartition> partitions,
@@ -477,24 +531,33 @@ extension PersistenceState on LumioAppState {
           _playlists.map((playlist) => playlist.toJson()).toList();
     }
     if (partitions.contains(AppStoragePartition.session)) {
+      final suspended = _transientSession;
+      final sessionCurrent = suspended?.current ?? _currentItem;
+      final sessionPosition = suspended?.position ?? _position;
+      final sessionLastAudioId = suspended != null
+          ? suspended.lastAudioItemId
+          : (sessionCurrent?.kind == MediaKind.audio
+              ? sessionCurrent!.id
+              : _lastAudioItemId);
+      final sessionLastAudioPosition = suspended != null
+          ? suspended.lastAudioPosition
+          : (sessionCurrent?.kind == MediaKind.audio
+              ? sessionPosition
+              : _lastAudioPosition);
       snapshot.addAll(<String, Object?>{
-        'queueIds': List<String>.of(_queueIds),
+        'queueIds': List<String>.of(suspended?.queueIds ?? _queueIds),
         'recentSearches': List<String>.of(_recentSearches),
+        'playbackHistoryIds': List<String>.of(_playbackHistoryIds),
         'hiddenMediaIds': _hiddenMediaIds.toList(growable: false),
         'settings': _settings.toJson(),
-        'currentItemId': _currentItem?.id,
-        'lastAudioItemId': _currentItem?.kind == MediaKind.audio
-            ? _currentItem!.id
-            : _lastAudioItemId,
-        'lastAudioPositionMs': (_currentItem?.kind == MediaKind.audio
-                ? _position
-                : _lastAudioPosition)
-            .inMilliseconds,
+        'currentItemId': sessionCurrent?.id,
+        'lastAudioItemId': sessionLastAudioId,
+        'lastAudioPositionMs': sessionLastAudioPosition.inMilliseconds,
         'musicSort': _musicSort.name,
         'shuffleEnabled': _shuffleEnabled,
         'repeatMode': _repeatMode.name,
         'playbackView': _playbackView.name,
-        'positionMs': _position.inMilliseconds,
+        'positionMs': sessionPosition.inMilliseconds,
         'resumePositionsMs': Map<String, int>.of(_resumePositions),
         'libraryStatusMessage': _libraryStatusMessage,
         'backupStatusMessage': _backupStatusMessage,

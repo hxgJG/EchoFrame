@@ -34,6 +34,7 @@ interface MediaItemPayload {
 interface ScanResultPayload {
   status: string;
   message: string;
+  partial?: boolean;
   audioItems: Array<MediaItemPayload>;
   videoItems: Array<MediaItemPayload>;
 }
@@ -204,6 +205,7 @@ export default class LumioMediaLibraryPlugin implements FlutterPlugin, AbilityAw
       const scanResult: ScanResultPayload = {
         status: 'completed',
         message: PICKER_RESULT_MESSAGE,
+        partial: true,
         audioItems: audioItems,
         videoItems: videoItems,
       };

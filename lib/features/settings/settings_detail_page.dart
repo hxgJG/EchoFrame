@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app/app_state.dart';
 import '../../app/spectrum_palette.dart';
@@ -7,6 +8,7 @@ import '../../app/theme_catalog.dart';
 import '../../core/models/lumio_settings.dart';
 import '../../core/models/media_item.dart';
 import '../../platform/desktop_lyrics/desktop_lyrics_controller.dart';
+import '../../platform/media_library/media_library_repository.dart';
 import '../../shared/widgets/content_width.dart';
 import '../../shared/widgets/lyrics_export_action.dart';
 import '../../shared/widgets/portable_backup_action.dart';
@@ -635,9 +637,10 @@ class SettingsDetailPage extends StatelessWidget {
                                     context: context,
                                     builder: (context) => AlertDialog(
                                           title: const Text('媒体扫描详情'),
-                                          content: SizedBox(
-                                              width: 560,
-                                              height: 320,
+                                          content: ConstrainedBox(
+                                              constraints: const BoxConstraints(
+                                                  maxWidth: 560,
+                                                  maxHeight: 320),
                                               child: SingleChildScrollView(
                                                   child: SelectableText(state
                                                       .mediaScanStatusMessage))),
@@ -652,18 +655,29 @@ class SettingsDetailPage extends StatelessWidget {
                             TextButton(
                                 onPressed: state.dismissMediaScanStatus,
                                 child: const Text('关闭提示')),
+                            if (capabilities.supportsMediaPermissionSettings &&
+                                (state.lastScanStatus ==
+                                        MediaLibraryScanStatus
+                                            .permissionDenied ||
+                                    state.mediaScanStatusMessage
+                                        .contains('未授权读取')))
+                              TextButton(
+                                onPressed: () =>
+                                    _openMediaPermissionSettings(context),
+                                child: const Text('打开系统权限设置'),
+                              ),
                           ]),
                       ],
                     ),
                     expandControl: false,
                     control: state.isScanningLibrary
-                        ? OutlinedButton.icon(
-                            onPressed: capabilities.supportsFileImport
-                                ? null
-                                : state.cancelMediaLibraryScan,
-                            icon: const Icon(Icons.stop_rounded),
-                            label: const Text('取消'),
-                          )
+                        ? capabilities.supportsScanCancel
+                            ? OutlinedButton.icon(
+                                onPressed: state.cancelMediaLibraryScan,
+                                icon: const Icon(Icons.stop_rounded),
+                                label: const Text('取消'),
+                              )
+                            : const SizedBox.shrink()
                         : FilledButton.icon(
                             onPressed: capabilities.supportsFileImport &&
                                     state.isUpdatingMediaSources
@@ -905,6 +919,18 @@ class SettingsDetailPage extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _openMediaPermissionSettings(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await const MethodChannel('lumio/playback')
+          .invokeMethod<void>('openMediaPermissions');
+    } on Object catch (error) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('无法打开系统权限设置：$error')),
+      );
+    }
   }
 
   String _themeLabel(ThemeMode mode) {

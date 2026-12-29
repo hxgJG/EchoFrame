@@ -143,13 +143,14 @@ class AgentAiParser {
 - cancel_download_task：按任务 ID 取消运行中的下载（taskId）
 - retry_download_task：按任务 ID 重试失败、取消或中断的下载（taskId）
 - clear_finished_downloads：清理已完成下载记录，不删除媒体文件
+- clear_playback_history：清空最近播放历史，不清除播放次数和媒体文件
 - reject：无法执行''';
 
   static const _fieldCatalog = '''
 输出字段（用不到的省略）：
 {"action":"...", "title":"歌名", "artist":"歌手", "album":"专辑", "keyword":"关键词",
  "kind":"audio" 或 "video", "favorites": true/false, "unplayed": true, "limit": 数字,
- "sort":"recent" 或 "mostPlayed" 或 "leastPlayed" 或 "library",
+ "sort":"recent" 或 "mostPlayed" 或 "leastPlayed" 或 "recentlyPlayed" 或 "library",
  "minMinutes": 数字, "maxMinutes": 数字, "playlistName":"歌单名",
  "playSelection": true/false, "chartKind":"hot" 或 "fresh" 或 "rising",
  "minutes": 数字, "hours": 数字, "songs": 数字, "cancel": true/false,
@@ -319,8 +320,13 @@ $_rules
     if (raw['kind'] != null && !const {'audio', 'video'}.contains(raw['kind']))
       return null;
     if (raw['sort'] != null &&
-        !const {'recent', 'mostPlayed', 'leastPlayed', 'library'}
-            .contains(raw['sort'])) return null;
+        !const {
+          'recent',
+          'mostPlayed',
+          'leastPlayed',
+          'recentlyPlayed',
+          'library',
+        }.contains(raw['sort'])) return null;
     final replyText = _text(raw['reply']);
     final playlistName = _text(raw['playlistName']);
     switch (action) {
@@ -492,6 +498,7 @@ $_rules
       'recent' => AgentQuerySort.recentlyAdded,
       'mostPlayed' => AgentQuerySort.mostPlayed,
       'leastPlayed' => AgentQuerySort.leastPlayed,
+      'recentlyPlayed' => AgentQuerySort.recentlyPlayed,
       'library' => AgentQuerySort.libraryOrder,
       _ => AgentQuerySort.libraryOrder,
     };

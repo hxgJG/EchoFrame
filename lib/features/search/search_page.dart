@@ -22,6 +22,8 @@ class _SearchPageState extends State<SearchPage> {
   final _controller = TextEditingController();
   final _scroll = ScrollController();
   var _layout = MusicResultLayout.list;
+  var _onlineSearch = false;
+  var _onlineKeyword = '';
 
   @override
   void dispose() {
@@ -31,8 +33,12 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   void _queryChanged() {
+    final composing = _controller.value.composing.isValid;
+    final query = _controller.text.trim();
     if (_scroll.hasClients) _scroll.jumpTo(0);
-    setState(() {});
+    setState(() {
+      if (!composing) _onlineKeyword = query;
+    });
   }
 
   void _play(BuildContext context, MediaItem item) {
@@ -68,6 +74,31 @@ class _SearchPageState extends State<SearchPage> {
         lyricsText: lyrics,
       );
 
+  Future<String> _downloadOnlineSong(
+    String title,
+    String artist, {
+    required bool allowLowQuality,
+    String? gequbaoId,
+    String? neteaseId,
+  }) async {
+    final state = widget.state;
+    final item = neteaseId != null
+        ? await state.downloadNeteaseOnlineSong(
+            title,
+            artist,
+            neteaseId,
+            allowLowQuality: allowLowQuality,
+          )
+        : await state.downloadOnlineSong(
+            title,
+            artist,
+            allowLowQuality: allowLowQuality,
+            streamWhileDownloading: false,
+            gequbaoId: gequbaoId ?? 'search',
+          );
+    return '已加入音乐库：${item.title}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
@@ -87,7 +118,9 @@ class _SearchPageState extends State<SearchPage> {
                   controller: _controller,
                   onSubmitted: (value) => state.recordSearch(value),
                   decoration: InputDecoration(
-                    hintText: '搜索本地媒体，或粘贴网易云歌曲链接下载',
+                    hintText: _onlineSearch
+                        ? '联网搜索歌曲，或粘贴网易云歌曲链接下载'
+                        : '搜索本地媒体；需要时切换到联网搜索',
                     prefixIcon: const Icon(Icons.search_rounded),
                     suffixIcon: _controller.text.isEmpty
                         ? null
@@ -109,6 +142,31 @@ class _SearchPageState extends State<SearchPage> {
                   onChanged: (_) => _queryChanged(),
                 ),
                 const SizedBox(height: 8),
+                SegmentedButton<bool>(
+                  segments: const <ButtonSegment<bool>>[
+                    ButtonSegment<bool>(
+                      value: false,
+                      icon: Icon(Icons.offline_pin_outlined),
+                      label: Text('仅本地'),
+                    ),
+                    ButtonSegment<bool>(
+                      value: true,
+                      icon: Icon(Icons.public_rounded),
+                      label: Text('联网搜索'),
+                    ),
+                  ],
+                  selected: <bool>{_onlineSearch},
+                  onSelectionChanged: (selection) {
+                    final online = selection.first;
+                    setState(() {
+                      _onlineSearch = online;
+                      if (online && !_controller.value.composing.isValid) {
+                        _onlineKeyword = _controller.text.trim();
+                      }
+                    });
+                  },
+                ),
+                const SizedBox(height: 8),
                 if (query.isNotEmpty)
                   Align(
                     alignment: AlignmentDirectional.centerEnd,
@@ -128,16 +186,18 @@ class _SearchPageState extends State<SearchPage> {
                         builder: (context, _) =>
                             _buildLocalResults(context, query),
                       ),
-                      OnlineMusicResults(
-                        keyword: query,
-                        layout: _layout,
-                        importSong: (song, download) =>
-                            _importSong(state, song, download),
-                        saveLyrics: (song, lyrics) =>
-                            _saveLyrics(state, song, lyrics),
-                        advisor: state.downloadAdvisor,
-                        rewriteKeyword: state.rewriteSearchKeyword,
-                      ),
+                      if (_onlineSearch)
+                        OnlineMusicResults(
+                          keyword: _onlineKeyword,
+                          layout: _layout,
+                          importSong: (song, download) =>
+                              _importSong(state, song, download),
+                          downloadSong: _downloadOnlineSong,
+                          saveLyrics: (song, lyrics) =>
+                              _saveLyrics(state, song, lyrics),
+                          advisor: state.downloadAdvisor,
+                          rewriteKeyword: state.rewriteSearchKeyword,
+                        ),
                       const SliverToBoxAdapter(child: SizedBox(height: 24)),
                     ],
                   ),
@@ -173,10 +233,12 @@ class _SearchPageState extends State<SearchPage> {
               ),
               const SizedBox(height: 16),
             ],
-            const _SearchEmpty(
+            _SearchEmpty(
               icon: Icons.manage_search_rounded,
               title: '输入关键词开始搜索',
-              message: '查找本地媒体和网络歌曲。',
+              message: _onlineSearch
+                  ? '当前为联网搜索，输入完整歌名或歌手后再发起网络检索。'
+                  : '当前只搜索本地媒体，不会自动联网。',
             ),
           ],
         ),

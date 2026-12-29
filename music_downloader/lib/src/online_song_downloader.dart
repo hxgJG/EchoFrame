@@ -9,6 +9,7 @@ import 'gequbao_catalog.dart';
 import 'matching.dart';
 import 'myfreemp3_catalog.dart';
 import 'quark_access.dart';
+import 'resumable_download.dart';
 
 /// 按歌名和歌手取回一首可用的 MP3：先找歌曲宝，再退到 MyFreeMP3。
 ///
@@ -58,6 +59,7 @@ class OnlineSongDownloader {
               entry,
               dir: resumeDir,
               key: resumeKey,
+              allowLowQuality: allowLowQuality,
               onProgress: onProgress,
               onDirectUrl: onDirectUrl,
               isCancelled: isCancelled,
@@ -69,6 +71,8 @@ class OnlineSongDownloader {
           _checkDuration(download, expectedDuration);
           return download;
         } on DownloadCancelled {
+          rethrow;
+        } on DownloadAborted {
           rethrow;
         } on PlatformException catch (error) {
           // 登录、系统支持与并发状态对每个来源都一样，换源没有意义。
@@ -109,6 +113,9 @@ class OnlineSongDownloader {
   }
 
   static void _checkDuration(QuarkDownload download, Duration? expected) {
+    if (download.duration <= Duration.zero) {
+      throw const FormatException('下载到的音频缺少有效时长。');
+    }
     if (expected == null || expected <= Duration.zero) return;
     final difference = (download.duration - expected).abs();
     if (difference > const Duration(seconds: 3)) {

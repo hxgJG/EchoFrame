@@ -52,6 +52,7 @@ class QuarkAccessService {
     Uri url, {
     required Directory dir,
     required String key,
+    bool allowLowQuality = false,
     void Function(int received, int? total)? onProgress,
     void Function(Uri directUrl)? onDirectUrl,
     bool Function()? isCancelled,
@@ -81,7 +82,50 @@ class QuarkAccessService {
         await file.delete();
         return null;
       }
-      return QuarkDownload(file, 'mp3', Duration.zero);
+      Map<String, Object?>? metadata;
+      try {
+        metadata = await _channel.invokeMapMethod<String, Object?>('probe', {
+          'path': file.path,
+        });
+      } on MissingPluginException {
+        // 老平台插件没有探测方法时交给原生下载流程再校验。
+        return null;
+      } on PlatformException {
+        return null;
+      }
+      if (metadata == null) return null;
+      final durationMs = (metadata['durationMs'] as num?)?.toInt() ?? 0;
+      if (durationMs <= 0) {
+        await file.delete();
+        throw const FormatException('下载的音频缺少有效时长。');
+      }
+      final bitrateBps = (metadata['bitrateBps'] as num?)?.toInt();
+      final bitrateKbps = bitrateBps == null || bitrateBps <= 0
+          ? null
+          : (bitrateBps / 1000).round();
+      if (!allowLowQuality &&
+          (bitrateKbps == null || bitrateKbps < minimumBitrateKbps)) {
+        await file.delete();
+        throw PlatformException(
+          code: 'lowAudioQuality',
+          message: bitrateKbps == null
+              ? '无法识别音质。勾选「允许低音质」后可重试。'
+              : '音频为 $bitrateKbps kbps。勾选「允许低音质」后可重试。',
+        );
+      }
+      final extension =
+          metadata['extension']?.toString().trim().toLowerCase() ?? '';
+      return QuarkDownload(
+        file,
+        extension.isEmpty ? 'mp3' : extension,
+        Duration(milliseconds: durationMs),
+      );
+    } on DownloadAborted {
+      rethrow;
+    } on FormatException {
+      rethrow;
+    } on PlatformException {
+      rethrow;
     } on Object {
       return null;
     } finally {

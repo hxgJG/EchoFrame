@@ -227,7 +227,10 @@ class DownloadManager {
     return AppCommandResult.succeeded('已清理 $count 条已完成记录，媒体文件未删除。');
   }
 
-  void endUnwinding(String id) => _unwinding.remove(id);
+  void endUnwinding(String id) {
+    if (!_unwinding.remove(id)) return;
+    if (!_disposed()) _changed();
+  }
 
   void dispose() {
     _progressTimer?.cancel();

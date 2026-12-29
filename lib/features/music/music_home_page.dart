@@ -93,6 +93,7 @@ class MusicHomePage extends StatelessWidget {
         }
 
         final mostPlayed = state.mostPlayed;
+        final recentPlays = state.recentlyPlayed;
         final wide = isWideLayout(constraints.maxWidth);
         final metrics = GridView(
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -111,9 +112,13 @@ class MusicHomePage extends StatelessWidget {
             MetricCard(
               icon: Icons.history_rounded,
               label: '最近播放',
-              value: '${mostPlayed.first.playCount} 次',
+              value: recentPlays.isEmpty ? '暂无' : recentPlays.first.title,
               color: audioColor,
-              onTap: () => selectAudioItem(context, state, mostPlayed.first),
+              onTap: () {
+                if (recentPlays.isNotEmpty) {
+                  selectAudioItem(context, state, recentPlays.first);
+                }
+              },
             ),
             MetricCard(
               icon: Icons.fiber_new_rounded,
@@ -153,8 +158,28 @@ class MusicHomePage extends StatelessWidget {
         ];
 
         final recentlyPlayed = <Widget>[
-          const SectionHeader(title: '最近播放'),
-          if (wide)
+          SectionHeader(
+            title: '最近播放',
+            actionLabel: recentPlays.isEmpty ? null : '清空',
+            onAction: recentPlays.isEmpty
+                ? null
+                : () async {
+                    final messenger = ScaffoldMessenger.of(context);
+                    final result = await state.clearPlaybackHistory();
+                    messenger.showSnackBar(
+                      SnackBar(content: Text(result.message)),
+                    );
+                  },
+          ),
+          if (recentPlays.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 4, 4, 12),
+              child: Text(
+                '还没有播放记录。播放过的歌曲会按最近一次播放顺序显示在这里。',
+                style: TextStyle(color: scheme.onSurfaceVariant),
+              ),
+            )
+          else if (wide)
             GridView(
               gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: 2,
@@ -164,7 +189,7 @@ class MusicHomePage extends StatelessWidget {
               ),
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
-              children: mostPlayed
+              children: recentPlays
                   .map((item) => _AlbumRow(
                         item: item,
                         onTap: () => selectAudioItem(context, state, item),
@@ -176,12 +201,12 @@ class MusicHomePage extends StatelessWidget {
               height: 124,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
-                itemCount: mostPlayed.length,
+                itemCount: recentPlays.length,
                 separatorBuilder: (_, __) => const SizedBox(width: 10),
                 itemBuilder: (context, index) => _HorizontalAlbum(
-                  item: mostPlayed[index],
+                  item: recentPlays[index],
                   onTap: () =>
-                      selectAudioItem(context, state, mostPlayed[index]),
+                      selectAudioItem(context, state, recentPlays[index]),
                 ),
               ),
             ),

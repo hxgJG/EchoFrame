@@ -39,7 +39,8 @@ class _MobilePlayerShellState extends State<MobilePlayerShell>
   int _playbackStartRevision = 0;
   bool _right = true;
   bool _foreground = true;
-  double _verticalFraction = 0.85;
+  // 默认贴近底部导航，避免悬浮球盖住列表末尾或助手快捷入口。
+  double _verticalFraction = 1.0;
   Offset? _dragPosition;
   String? _mediaId;
 
@@ -165,7 +166,16 @@ class _MobilePlayerShellState extends State<MobilePlayerShell>
             onPointerCancel: (_) => _restartTimer(),
             child: Stack(children: [
               Column(children: [
-                Expanded(child: widget.body),
+                Expanded(
+                  child: Padding(
+                    // 折叠播放器悬浮在内容层上方时，给可滚动内容预留同等
+                    // 高度，避免列表末项或助手快捷入口被圆盘遮住。
+                    padding: EdgeInsets.only(
+                      bottom: _collapsed && _showPlayer ? size + _margin : 0,
+                    ),
+                    child: widget.body,
+                  ),
+                ),
                 AnimatedSize(
                   duration: const Duration(milliseconds: 220),
                   alignment: Alignment.bottomCenter,

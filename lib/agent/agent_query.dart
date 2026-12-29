@@ -12,7 +12,13 @@ enum AgentAction {
   addToPlaylist
 }
 
-enum AgentQuerySort { libraryOrder, recentlyAdded, mostPlayed, leastPlayed }
+enum AgentQuerySort {
+  libraryOrder,
+  recentlyAdded,
+  mostPlayed,
+  leastPlayed,
+  recentlyPlayed,
+}
 
 enum AgentFavoriteFilter { any, favorite, notFavorite }
 
@@ -74,13 +80,18 @@ class AgentQuery {
   }
 
   List<MediaItem> apply(Iterable<MediaItem> items,
-      {Duration Function(MediaItem)? resumePosition}) {
+      {Duration Function(MediaItem)? resumePosition,
+      List<String> playbackHistory = const <String>[]}) {
     final count = limit.clamp(0, maxResults);
     if (count == 0) return const [];
     final keywordKey = keyword?.trim().toLowerCase();
     final minPlays = minimumPlayCount;
     final maxPlays = maximumPlayCount;
     final folderKey = folder == null ? null : _folderKey(folder!);
+    final historyRanks = <String, int>{};
+    for (final (index, id) in playbackHistory.indexed) {
+      historyRanks.putIfAbsent(id, () => index);
+    }
     final matches = <(int, MediaItem)>[];
     for (final (index, item) in items.indexed) {
       if (kind != null && item.kind != kind) continue;
@@ -90,6 +101,10 @@ class AgentQuery {
         continue;
       }
       if (unplayedOnly && item.playCount != 0) continue;
+      if (sort == AgentQuerySort.recentlyPlayed &&
+          !historyRanks.containsKey(item.id)) {
+        continue;
+      }
       if (minPlays != null && item.playCount < minPlays) continue;
       if (maxPlays != null && item.playCount > maxPlays) continue;
       if (keywordKey != null && !item.searchText.contains(keywordKey)) continue;
@@ -122,6 +137,9 @@ class AgentQuery {
           AgentQuerySort.mostPlayed => b.$2.playCount.compareTo(a.$2.playCount),
           AgentQuerySort.leastPlayed =>
             a.$2.playCount.compareTo(b.$2.playCount),
+          AgentQuerySort.recentlyPlayed =>
+            (historyRanks[a.$2.id] ?? playbackHistory.length)
+                .compareTo(historyRanks[b.$2.id] ?? playbackHistory.length),
         };
         return comparison != 0 ? comparison : a.$1.compareTo(b.$1);
       });
@@ -188,8 +206,8 @@ class AgentQueryParser {
     r'不要|不想|不应|不是|不用|不必|不可以|不能|不播|不加|不建|不暂停|不继续|不喜欢|不收藏|非收藏|没说|'
     r'别播|别加|别建|别暂停|别继续|禁止|取消|排除|除外|以外|除了|而不|但不|'
     r'然后|同时|或者|并且|以及|顺便|接着|并(?:听|播|放|选|加|建|删除)|之后|以前|以后|删除|清空|分享|移动|重命名|'
-    r'覆盖|下载|写回|替换|随机|循环|调速|热门|最常听|最近(?:播放|看过|听过|观看)|'
-    r'播放历史|上[周月年]|这[周月年]|昨天|今天|(?:近|过去)\s*[0-9一二三四五六七八九十]+\s*[天周月年]',
+    r'覆盖|下载|写回|替换|随机|循环|调速|热门|最常听|'
+    r'上[周月年]|这[周月年]|昨天|今天|(?:近|过去)\s*[0-9一二三四五六七八九十]+\s*[天周月年]',
   );
   static final _unknown = RegExp(
     r'曲风|风格|流派|情绪|语种|语言|性别|心情|相似|推荐|适合|华语|粤语|国语|'
@@ -215,7 +233,7 @@ class AgentQueryParser {
   static final _followUpSeparator = RegExp(r'[,，;；]');
   static final _alternative = RegExp(r'或|还是|二选一');
   static final _historyOrContent = RegExp(
-      r'历史|歌词|字幕|最近(?:播放|看过|听过|观看)|上[周月年]|这[周月年]|昨天|今天|(?:近|过去)\s*(?:\d+|[几一二三四五六七八九十]+)\s*[天周月年]');
+      r'歌词|字幕|上[周月年]|这[周月年]|昨天|今天|(?:近|过去)\s*(?:\d+|[几一二三四五六七八九十]+)\s*[天周月年]');
   static final _adjust = RegExp(
       '^(?:最多(?:保留)?|只(?:要|留|保留)(?:前)?|(?:把)?(?:数量)?(?:改(?:为|成)|调整(?:为|到)))\\s*($_number)\\s*(?:首(?:歌)?|项|条|部|个(?:视频)?)?\$');
   static final _newPlaylist = RegExp('^$_create$_name(.*)\$');
@@ -235,6 +253,14 @@ class AgentQueryParser {
       '^(关键词|标题|歌名|片名|艺术家|歌手|专辑|文件夹|目录)\\s*[:：=]\\s*($_token|[^\\s:：=]+)');
   static final _sorts = <(RegExp, AgentQuerySort)>[
     (RegExp(r'^按媒体库顺序'), AgentQuerySort.libraryOrder),
+    (
+      RegExp(r'^(?:按|我)?(?:最近|新近)(?:播放|听过|观看|看过)(?:排序)?(?:的)?'),
+      AgentQuerySort.recentlyPlayed
+    ),
+    (
+      RegExp(r'^(?:按|我)?(?:播放历史|收听历史|观看历史)(?:顺序|排序)?(?:的)?'),
+      AgentQuerySort.recentlyPlayed
+    ),
     (
       RegExp(
           r'^(?:(?:按|我)?(?:累计)?播放次数(?:最高|最多|从多到少|降序)|(?:我)?(?:听得|播得)最多)(?:的)?'),

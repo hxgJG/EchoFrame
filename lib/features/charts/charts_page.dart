@@ -31,6 +31,9 @@ class _ChartsPageState extends State<ChartsPage> {
       OnlineSongDownloader(advisor: widget.state.downloadAdvisor);
   ChartSnapshot? _snapshot;
   ChartSnapshot? _previous;
+  ChartSnapshot? _previousRanksSource;
+  ChartKind? _previousRanksKind;
+  Map<String, int>? _previousRanksCache;
   ChartKind? _kind;
   var _loading = true;
   var _refreshing = false;
@@ -41,12 +44,25 @@ class _ChartsPageState extends State<ChartsPage> {
   @override
   void initState() {
     super.initState();
+    _kind = widget.state.hasRequestedChartKind
+        ? widget.state.takeRequestedChartKind()
+        : null;
+    widget.state.chartNavigation.addListener(_onChartNavigation);
     _service = ChartService(store: applicationChartStore());
     unawaited(_load());
   }
 
+  void _onChartNavigation() {
+    if (!mounted) return;
+    final kind = widget.state.hasRequestedChartKind
+        ? widget.state.takeRequestedChartKind()
+        : _kind;
+    if (kind != _kind) setState(() => _kind = kind);
+  }
+
   @override
   void dispose() {
+    widget.state.chartNavigation.removeListener(_onChartNavigation);
     _service.close();
     _artwork.close();
     _downloader.close();
@@ -55,6 +71,19 @@ class _ChartsPageState extends State<ChartsPage> {
   }
 
   Future<void> _load({bool force = false}) async {
+    if (_snapshot == null) {
+      final cached = await _service.latest();
+      if (!mounted) return;
+      if (cached != null) {
+        final previous = await _service.previous();
+        if (!mounted) return;
+        setState(() {
+          _snapshot = cached;
+          _previous = previous;
+          _loading = false;
+        });
+      }
+    }
     if (mounted) {
       setState(() {
         _loading = _snapshot == null;
@@ -93,12 +122,22 @@ class _ChartsPageState extends State<ChartsPage> {
   Map<String, int> get _previousRanks {
     final previous = _previous;
     if (previous == null) return const <String, int>{};
+    final cached = _previousRanksCache;
+    if (cached != null &&
+        identical(previous, _previousRanksSource) &&
+        _previousRanksKind == _kind) {
+      return cached;
+    }
     final ranked = _kind == null
         ? previous.entries
         : rankEntries(previous.entries, kind: _kind);
-    return <String, int>{
+    final ranks = <String, int>{
       for (final (index, entry) in ranked.indexed) entry.key: index + 1,
     };
+    _previousRanksSource = previous;
+    _previousRanksKind = _kind;
+    _previousRanksCache = ranks;
+    return ranks;
   }
 
   Future<void> _preview(ChartEntry entry) async {
@@ -133,7 +172,9 @@ class _ChartsPageState extends State<ChartsPage> {
         accentColor: accent,
         formatLabel: download.extension.toUpperCase(),
       );
-      if (_previewId != null) widget.state.releaseTransient(_previewId!);
+      if (_previewId != null) {
+        widget.state.releaseTransient(_previewId!, restoreSession: false);
+      }
       _previewId = item.id;
       widget.state.playTransient(item);
       _showMessage('正在试听：$label');
@@ -147,31 +188,18 @@ class _ChartsPageState extends State<ChartsPage> {
   Future<void> _download(ChartEntry entry) async {
     if (_busyMessage != null) return;
     setState(() => _busyMessage = '正在下载 · ${entry.title}');
-    QuarkDownload? download;
     try {
-      download = await _downloader.download(
+      final item = await widget.state.downloadOnlineSong(
         entry.title,
         entry.artistText,
         expectedDuration: entry.duration,
-        onStatus: (message) => _setBusy('$message · ${entry.title}'),
-      );
-      final item = await widget.state.importOnlineAudio(
-        source: download.file,
+        streamWhileDownloading: false,
         gequbaoId: entry.reference?.id ?? entry.key,
-        title: entry.title,
-        artist: entry.artistText,
-        extension: download.extension,
-        duration: download.duration,
       );
       _showMessage('已加入音乐库：${item.title}');
     } catch (error) {
       _showMessage('下载失败：${_detail(error)}');
     } finally {
-      try {
-        await download?.file.delete();
-      } on FileSystemException {
-        // 导入后临时文件可能已被系统清理。
-      }
       if (mounted) setState(() => _busyMessage = null);
     }
   }

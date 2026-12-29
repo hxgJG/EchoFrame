@@ -47,6 +47,21 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
   private func bind(_ messenger: FlutterBinaryMessenger) {
     FlutterMethodChannel(name: "music_downloader/quark", binaryMessenger: messenger)
       .setMethodCallHandler { [self] call, reply in
+        if call.method == "probe" {
+          guard let arguments = call.arguments as? [String: Any],
+                let path = arguments["path"] as? String, !path.isEmpty else {
+            reply(FlutterError(code: "invalidMedia", message: "无法读取本地音频文件。", details: nil))
+            return
+          }
+          Self.probeAudio(URL(fileURLWithPath: path)) { metadata in
+            if let metadata {
+              reply(metadata)
+            } else {
+              reply(FlutterError(code: "invalidMedia", message: "音频文件无法识别。", details: nil))
+            }
+          }
+          return
+        }
         guard call.method == "download" else { reply(FlutterMethodNotImplemented); return }
         guard let arguments = call.arguments as? [String: Any],
               let raw = arguments["url"] as? String, let url = URL(string: raw),
@@ -515,6 +530,33 @@ private final class DownloadedAudio: NSObject, WKDownloadDelegate {
     guard AudioFileGetProperty(handle, kAudioFilePropertyBitRate, &size, &bitrate) == noErr,
           bitrate > 0 else { return nil }
     return Int(bitrate)
+  }
+
+  private static func probeAudio(_ file: URL, completion: @escaping ([String: Any]?) -> Void) {
+    let asset = AVURLAsset(url: file)
+    asset.loadValuesAsynchronously(forKeys: ["tracks", "duration"]) {
+      let bitrate = audioBitrate(file)
+      DispatchQueue.main.async {
+        let duration = asset.duration.seconds
+        let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        guard size > 0, Int64(size) <= maxBytes, duration.isFinite, duration > 0,
+              duration < Double(Int64.max) / 1000,
+              !asset.tracks(withMediaType: .audio).isEmpty,
+              asset.tracks(withMediaType: .video).isEmpty else {
+          completion(nil)
+          return
+        }
+        var metadata: [String: Any] = [
+          "path": file.path,
+          "extension": file.pathExtension,
+          "durationMs": Int64(duration * 1000),
+        ]
+        if let bitrate {
+          metadata["bitrateBps"] = bitrate
+        }
+        completion(metadata)
+      }
+    }
   }
 
   func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {

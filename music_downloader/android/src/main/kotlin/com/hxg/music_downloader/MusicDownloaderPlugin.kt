@@ -69,6 +69,20 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method == "probe") {
+            val file = File(call.argument<String>("path").orEmpty())
+            if (!file.isFile || file.length() <= 0 || file.length() > maxBytes ||
+                file.extension.lowercase() !in audioExtensions) {
+                result.error("invalidMedia", "无法读取本地音频文件。", null)
+                return
+            }
+            try {
+                result.success(audioMetadata(file))
+            } catch (_: Exception) {
+                result.error("invalidMedia", "音频文件无法识别。", null)
+            }
+            return
+        }
         if (call.method != "download") {
             result.notImplemented()
             return

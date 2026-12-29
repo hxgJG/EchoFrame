@@ -4,11 +4,13 @@ class _MusicSearchPage extends StatefulWidget {
   const _MusicSearchPage({
     required this.keyword,
     required this.importSong,
+    this.downloadSong,
     required this.saveLyrics,
   });
 
   final String keyword;
   final ImportDownloadedSong? importSong;
+  final DownloadOnlineSong? downloadSong;
   final SaveDownloadedLyrics saveLyrics;
 
   @override
@@ -59,6 +61,7 @@ class _MusicSearchPageState extends State<_MusicSearchPage> {
                             keyword: _query.text.trim(),
                             layout: _layout,
                             importSong: widget.importSong,
+                            downloadSong: widget.downloadSong,
                             saveLyrics: widget.saveLyrics,
                           ),
                         ],

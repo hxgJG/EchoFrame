@@ -61,6 +61,7 @@ import java.io.File
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
@@ -108,6 +109,7 @@ class MainActivity : FlutterActivity() {
     private var pendingLyricsExport: PendingLyricsExport? = null
     private var pendingScanResult: MethodChannel.Result? = null
     private var pendingScanArguments: Any? = null
+    private val scanCancelled = AtomicBoolean(false)
     private var pendingFileOperation: PendingMediaFileOperation? = null
     private var pendingLyricsImportResult: MethodChannel.Result? = null
     private var pendingLyricsPlainText = false
@@ -176,6 +178,8 @@ class MainActivity : FlutterActivity() {
                     reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) &&
                 (playbackPrioritizeQueue || (playbackShuffleEnabled &&
                     playbackCatalog.any { (it.mediaMetadata.extras?.getInt("shuffleWeight", 1) ?: 1) > 1 }))
+            val natural = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
             completionEventSent = false
             currentPlaybackMediaId = mediaId
             currentPlaybackKind = mediaItem?.mediaMetadata?.extras
@@ -183,7 +187,11 @@ class MainActivity : FlutterActivity() {
                 .orEmpty()
             playbackChannel?.invokeMethod(
                 "mediaItemChanged",
-                mapOf("mediaId" to mediaId, "restarted" to restarted),
+                mapOf(
+                    "mediaId" to mediaId,
+                    "restarted" to restarted,
+                    "natural" to natural,
+                ),
             )
         }
 
@@ -259,6 +267,10 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "scan" -> scanMediaLibrary(call.arguments, result)
+                    "cancelScan" -> {
+                        scanCancelled.set(true)
+                        result.success(null)
+                    }
                     "restoreLastScan" -> restoreLastScan(result)
                     "searchDeviceFiles" -> searchDeviceFiles(call.arguments, result)
                     "loadArtwork" -> loadArtwork(call.arguments, result)
@@ -1393,24 +1405,41 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun scanMediaLibrary(arguments: Any?, result: MethodChannel.Result) {
-        if (!hasMediaPermissions()) {
+        val grantedKinds = grantedMediaKinds()
+        if (grantedKinds.isEmpty()) {
             pendingScanResult = result
             pendingScanArguments = arguments
+            scanCancelled.set(false)
             requestPermissions(requiredMediaPermissions(), permissionRequestCode)
             return
         }
 
+        scanCancelled.set(false)
         val filter = ScanFilter.from(arguments)
         mediaScanExecutor.execute {
             val response = try {
-                val audioItems = queryAudio(filter)
-                val videoItems = queryVideo(filter)
-                saveScanSnapshot(audioItems, videoItems)
-                mapOf(
-                    "status" to "completed",
-                    "audioItems" to audioItems,
-                    "videoItems" to videoItems,
-                )
+                val audioItems = if ("audio" in grantedKinds) queryAudio(filter) else emptyList()
+                val videoItems = if (!scanCancelled.get() && "video" in grantedKinds) {
+                    queryVideo(filter)
+                } else {
+                    emptyList()
+                }
+                if (scanCancelled.get()) {
+                    mapOf(
+                        "status" to "cancelled",
+                        "message" to "已取消扫描，媒体库保持不变。",
+                        "audioItems" to emptyList<Map<String, Any?>>(),
+                        "videoItems" to emptyList<Map<String, Any?>>(),
+                    )
+                } else {
+                    if (grantedKinds.size == 2) saveScanSnapshot(audioItems, videoItems)
+                    mapOf(
+                        "status" to "completed",
+                        "audioItems" to audioItems,
+                        "videoItems" to videoItems,
+                        "authoritativeKinds" to grantedKinds,
+                    )
+                }
             } catch (error: Exception) {
                 mapOf(
                     "status" to "failed",
@@ -2455,7 +2484,16 @@ class MainActivity : FlutterActivity() {
         val arguments = pendingScanArguments
         pendingScanResult = null
         pendingScanArguments = null
-        if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+        if (scanCancelled.getAndSet(false)) {
+            result.success(
+                mapOf(
+                    "status" to "cancelled",
+                    "message" to "已取消扫描，媒体库保持不变。",
+                    "audioItems" to emptyList<Map<String, Any?>>(),
+                    "videoItems" to emptyList<Map<String, Any?>>(),
+                ),
+            )
+        } else if (grantedMediaKinds().isNotEmpty()) {
             scanMediaLibrary(arguments, result)
         } else {
             result.success(
@@ -2469,13 +2507,20 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun hasMediaPermissions(): Boolean {
+    private fun grantedMediaKinds(): List<String> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            return true
+            return listOf("audio", "video")
         }
-        return requiredMediaPermissions().all { permission ->
-            checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return buildList {
+                if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED) add("audio")
+                if (checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) ==
+                    PackageManager.PERMISSION_GRANTED) add("video")
+            }
         }
+        return if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED) listOf("audio", "video") else emptyList()
     }
 
     private fun requiredMediaPermissions(): Array<String> {
@@ -2546,7 +2591,7 @@ class MainActivity : FlutterActivity() {
         val resolver: ContentResolver = contentResolver
         val items = mutableListOf<Map<String, Any?>>()
         resolver.query(uri, projection, selection, null, sortOrder)?.use { cursor ->
-            while (cursor.moveToNext()) {
+            while (cursor.moveToNext() && !scanCancelled.get()) {
                 val row = if (kind == "video") videoRow(cursor) else audioRow(cursor)
                 val path = row["path"]?.toString().orEmpty()
                 if (filter.isIncluded(path) && !filter.isExcluded(path)) {

@@ -319,6 +319,7 @@ class PlatformPlaybackRepository implements PlaybackRepository {
             type: PlaybackEventType.mediaItemChanged,
             mediaId: values['mediaId']?.toString(),
             restarted: values['restarted'] == true,
+            natural: values['natural'] == true,
           ),
         );
       case 'nativePlaybackStateChanged':

@@ -12,7 +12,10 @@ extension AiState on LumioAppState {
 
   /// 未开启或缺少 Key 时返回 null，调用方据此走规则。
   AiClient? get aiClient {
-    if (!_settings.aiConfigured) return null;
+    if (!_settings.aiConfigured) {
+      _invalidateAiClient();
+      return null;
+    }
     final config = aiConfig;
     final cached = _aiClient;
     if (cached != null &&
@@ -22,17 +25,22 @@ extension AiState on LumioAppState {
         cached.config.apiKey == config.apiKey) {
       return cached;
     }
-    cached?.close();
+    _invalidateAiClient();
     final client = AiClient(config: config);
     _aiClient = client;
-    _aiAdvisor = AiDownloadAdvisor(client);
     return client;
+  }
+
+  void _invalidateAiClient() {
+    _aiClient?.close();
+    _aiClient = null;
+    _aiAdvisor = null;
   }
 
   /// 下载编排的决策钩子；未配置模型时返回 null，全部走规则。
   DownloadAdvisor? get downloadAdvisor {
-    aiClient;
-    return _aiAdvisor;
+    if (aiClient == null) return null;
+    return _aiAdvisor ??= AiDownloadAdvisor(() => aiClient);
   }
 
   /// 搜索没有结果时改写一次关键词；未配置模型或没有更好的写法时返回 null。
@@ -46,6 +54,7 @@ extension AiState on LumioAppState {
     if (_settings.aiAssistEnabled == enabled) return;
     _settingsStore
         .update((current) => current.copyWith(aiAssistEnabled: enabled));
+    _invalidateAiClient();
     if (enabled && _settings.aiConfigured) unawaited(refreshMissingArtwork());
     _saveState();
     _notify();
@@ -87,6 +96,7 @@ extension AiState on LumioAppState {
     if (normalized.join('\n') == _settings.aiBaseUrls.join('\n')) return;
     _settingsStore
         .update((current) => current.copyWith(aiBaseUrls: normalized));
+    _invalidateAiClient();
     _saveState();
     _notify();
   }
@@ -95,6 +105,7 @@ extension AiState on LumioAppState {
     final normalized = value.trim();
     if (normalized.isEmpty || normalized == _settings.aiModel) return;
     _settingsStore.update((current) => current.copyWith(aiModel: normalized));
+    _invalidateAiClient();
     _saveState();
     _notify();
   }
@@ -103,6 +114,7 @@ extension AiState on LumioAppState {
     final normalized = value.trim();
     if (normalized == _settings.aiApiKey) return;
     _settingsStore.update((current) => current.copyWith(aiApiKey: normalized));
+    _invalidateAiClient();
     _saveState();
     _notify();
   }

@@ -28,6 +28,7 @@ class PlaybackEvent {
     this.isInPictureInPicture = false,
     this.isPlaying = false,
     this.restarted = false,
+    this.natural = false,
   });
 
   final PlaybackEventType type;
@@ -39,6 +40,7 @@ class PlaybackEvent {
   final bool isInPictureInPicture;
   final bool isPlaying;
   final bool restarted;
+  final bool natural;
 }
 
 abstract class PlaybackRepository {

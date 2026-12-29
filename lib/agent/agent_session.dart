@@ -121,7 +121,9 @@ class AgentSession {
   final Duration _confirmationLifetime;
 
   List<MediaItem>? _applyQuery(AgentQuery? query, Iterable<MediaItem> items) =>
-      query?.apply(items, resumePosition: _state.resumePositionFor);
+      query?.apply(items,
+          resumePosition: _state.resumePositionFor,
+          playbackHistory: _state.playbackHistoryIds);
 
   void invalidatePending() {
     _pending = null;
@@ -711,7 +713,13 @@ class AgentSession {
     final text = input.trim().replaceFirst(RegExp(r'[。！!]+$'), '');
     final charts = _charts.firstMatch(text);
     if (charts != null) {
-      return const AgentReply('已打开每日榜单。', sideAction: AgentOpenCharts());
+      final kind = switch (charts.group(1)) {
+        '热歌榜' => ChartKindFilter.hot,
+        '新歌榜' => ChartKindFilter.fresh,
+        '飙升榜' => ChartKindFilter.rising,
+        _ => null,
+      };
+      return AgentReply('已打开每日榜单。', sideAction: AgentOpenCharts(kind: kind));
     }
     final download = _download.firstMatch(text);
     if (download != null) {
@@ -896,6 +904,11 @@ class AgentSession {
       if (before == null) return const AgentReply('目前没有需要重试的存储故障。');
       unchanged = () => warning() == before;
       summary = local ? '重试读取本机状态，不从备份覆盖数据。' : '重试读取或保存下载记录，不重新下载媒体。';
+    } else if (tool == 'clear_playback_history') {
+      final before = List<String>.of(_state.playbackHistoryIds);
+      if (before.isEmpty) return const AgentReply('还没有播放记录。');
+      unchanged = () => listEquals(_state.playbackHistoryIds, before);
+      summary = '清空 ${before.length} 首最近播放记录，播放次数和媒体文件保持不变。';
     } else if (tool == 'cancel_download_task' ||
         tool == 'retry_download_task' ||
         tool == 'clear_finished_downloads') {
@@ -1144,7 +1157,9 @@ class AgentSession {
           return AgentReply('「${item.title}」正在播放，无需续播。');
         }
         if (!const AgentQuery(resumableOnly: true)
-            .apply(items, resumePosition: _state.resumePositionFor)
+            .apply(items,
+                resumePosition: _state.resumePositionFor,
+                playbackHistory: _state.playbackHistoryIds)
             .contains(item)) {
           return const AgentReply('这个视频没有可用的续播点，请重新查询。');
         }
@@ -1226,7 +1241,7 @@ class AgentSession {
     return AgentReply('请核对以下操作。', plan: plan);
   }
 
-  AgentReply confirm(AgentActionPlan plan) {
+  Future<AgentReply> confirm(AgentActionPlan plan) async {
     if (!identical(_pending, plan)) {
       return _restoreCandidates(const AgentReply('此预览已失效，请重新发起请求。'));
     }
@@ -1234,10 +1249,10 @@ class AgentSession {
     if (plan._age.elapsed >= _confirmationLifetime) {
       return _restoreCandidates(const AgentReply('此预览已过期，请重新发起请求。'));
     }
-    return _restoreCandidates(_execute(plan));
+    return _restoreCandidates(await _execute(plan));
   }
 
-  AgentReply _execute(AgentActionPlan plan) {
+  Future<AgentReply> _execute(AgentActionPlan plan) async {
     final items = <MediaItem>[];
     for (final previewed in plan.items) {
       final current = _state.mediaForId(previewed.id);
@@ -1309,11 +1324,8 @@ class AgentSession {
         if (playlistName == null || _playlistsNamed(playlistName).isNotEmpty) {
           return const AgentReply('歌单名称已被占用，请重新确认。');
         }
-        final created = _state.createPlaylist(playlistName, mediaIds: ids);
-        return created == null
-            ? const AgentReply('未能创建歌单，请检查名称。')
-            : AgentReply(
-                '已创建「${created.name}」，包含 ${created.mediaIds.length} 项媒体。');
+        final result = await _state.createPlaylist(playlistName, mediaIds: ids);
+        return AgentReply(result.message);
       case AgentAction.addToPlaylist:
         final matches = _playlistsNamed(playlistName!);
         if (matches.length != 1 || matches.single.id != playlist!.id) {
@@ -1325,8 +1337,8 @@ class AgentSession {
               query: plan._query,
               confirmationText: '目标歌单内容已变化，请核对后再次确认。');
         }
-        _state.addManyToPlaylist(playlist.id, ids);
-        return AgentReply('已向「${playlist.name}」加入 ${items.length} 项媒体。');
+        final result = await _state.addManyToPlaylist(playlist.id, ids);
+        return AgentReply(result.message);
       case AgentAction.search:
         return const AgentReply('查询无需确认。');
     }

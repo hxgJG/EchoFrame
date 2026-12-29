@@ -103,8 +103,16 @@ extension DownloadTasksState on LumioAppState {
     if (artist == null)
       return const AppCommandResult.invalid('无法重试音频：任务缺少来源歌手字段。');
     try {
-      final result = await downloadOnlineSong(title, artist,
-          expectedDuration: task.expectedDuration, retryTaskId: task.id);
+      final result = task.id.startsWith('song-netease-')
+          ? await downloadNeteaseOnlineSong(
+              title,
+              artist,
+              task.id.substring('song-netease-'.length),
+              expectedDuration: task.expectedDuration,
+              retryTaskId: task.id,
+            )
+          : await downloadOnlineSong(title, artist,
+              expectedDuration: task.expectedDuration, retryTaskId: task.id);
       return AppCommandResult.succeeded('已重新下载《${result.title}》。');
     } on Object catch (error) {
       return AppCommandResult.failed('未完成重新下载：$error');

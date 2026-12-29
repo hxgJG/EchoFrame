@@ -66,12 +66,23 @@ class MediaLibraryScanResult {
     this.audioItems = const <MediaItem>[],
     this.videoItems = const <MediaItem>[],
     this.message = '',
+    this.partial = false,
+    this.authoritativeKinds = const <MediaKind>{
+      MediaKind.audio,
+      MediaKind.video,
+    },
   });
 
   final MediaLibraryScanStatus status;
   final List<MediaItem> audioItems;
   final List<MediaItem> videoItems;
   final String message;
+
+  /// 结果只是本次新增或选中的子集，必须与现有媒体库合并，不能删除未返回的记录。
+  final bool partial;
+
+  /// 那些类别的结果代表该类别的完整扫描。未包含的类别保持不变。
+  final Set<MediaKind> authoritativeKinds;
 
   bool get hasMedia => audioItems.isNotEmpty || videoItems.isNotEmpty;
 }

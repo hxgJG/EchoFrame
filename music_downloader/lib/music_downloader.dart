@@ -29,6 +29,13 @@ typedef ImportDownloadedSong = Future<String> Function(
   GequbaoSong song,
   QuarkDownload download,
 );
+typedef DownloadOnlineSong = Future<String> Function(
+  String title,
+  String artist, {
+  required bool allowLowQuality,
+  String? gequbaoId,
+  String? neteaseId,
+});
 typedef SaveDownloadedLyrics = Future<String> Function(
   GequbaoSong song,
   String lyrics,
@@ -38,6 +45,7 @@ Future<void> showMusicDownloader(
   BuildContext context, {
   required String keyword,
   ImportDownloadedSong? importSong,
+  DownloadOnlineSong? downloadSong,
   required SaveDownloadedLyrics saveLyrics,
 }) async {
   final query = keyword.trim();
@@ -47,6 +55,7 @@ Future<void> showMusicDownloader(
       builder: (_) => _MusicSearchPage(
         keyword: query,
         importSong: importSong,
+        downloadSong: downloadSong,
         saveLyrics: saveLyrics,
       ),
     ),

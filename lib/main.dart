@@ -159,7 +159,44 @@ class _LumioAppState extends State<LumioApp> {
           'spectrumStops': spectrumPalette.stops,
           'spectrumVertical': true,
         });
-        return child!;
+        return ValueListenableBuilder<bool>(
+          valueListenable: state.restoreBusy,
+          child: child,
+          builder: (context, restoring, child) => Stack(
+            fit: StackFit.expand,
+            children: [
+              AbsorbPointer(
+                absorbing: restoring,
+                child: ExcludeFocus(
+                  excluding: restoring,
+                  child: child!,
+                ),
+              ),
+              if (restoring)
+                const ColoredBox(
+                  color: Color(0x66000000),
+                  child: Center(
+                    child: Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(20),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            SizedBox(width: 12),
+                            Text('正在恢复备份，请稍候…'),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
       },
       home: LumioShell(state: state),
     );

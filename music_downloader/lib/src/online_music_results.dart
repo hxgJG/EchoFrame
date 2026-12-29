@@ -54,6 +54,7 @@ class OnlineMusicResults extends StatefulWidget {
     required this.keyword,
     required this.layout,
     this.importSong,
+    this.downloadSong,
     required this.saveLyrics,
     this.advisor,
     this.rewriteKeyword,
@@ -62,6 +63,7 @@ class OnlineMusicResults extends StatefulWidget {
   final String keyword;
   final MusicResultLayout layout;
   final ImportDownloadedSong? importSong;
+  final DownloadOnlineSong? downloadSong;
   final SaveDownloadedLyrics saveLyrics;
 
   /// 可选的大模型决策钩子；为 null 时全部走规则。
@@ -75,9 +77,9 @@ class OnlineMusicResults extends StatefulWidget {
 }
 
 class _OnlineMusicResultsState extends State<OnlineMusicResults> {
-  final _catalog = GequbaoCatalog();
+  GequbaoCatalog _catalog = GequbaoCatalog();
   late final _downloader = OnlineSongDownloader(advisor: widget.advisor);
-  final _netease = NeteaseCatalog();
+  NeteaseCatalog _netease = NeteaseCatalog();
   static const _access = QuarkAccessService();
   Timer? _debounce;
   var _searchToken = 0;
@@ -89,7 +91,9 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
   String? _downloadStatus;
   String? _rewrittenKeyword;
 
-  bool get _canDownloadSong => widget.importSong != null && _access.isAvailable;
+  bool get _canDownloadSong =>
+      (widget.importSong != null || widget.downloadSong != null) &&
+      _access.isAvailable;
 
   @override
   void initState() {
@@ -106,6 +110,12 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
   void _queueSearch() {
     _debounce?.cancel();
     final token = ++_searchToken;
+    final previousCatalog = _catalog;
+    _catalog = GequbaoCatalog();
+    previousCatalog.close();
+    final previousNetease = _netease;
+    _netease = NeteaseCatalog();
+    previousNetease.close();
     final keyword = widget.keyword.trim();
     _songs = const [];
     _neteaseSong = null;
@@ -120,6 +130,7 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
   @override
   void dispose() {
     _debounce?.cancel();
+    _searchToken++;
     _catalog.close();
     _downloader.close();
     _netease.close();
@@ -127,10 +138,12 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
   }
 
   Future<void> _search(String keyword, int token) async {
+    final catalog = _catalog;
+    final netease = _netease;
     final neteaseId = NeteaseCatalog.songIdFrom(keyword);
     if (neteaseId != null) {
       try {
-        final song = await _netease.resolve(neteaseId);
+        final song = await netease.resolve(neteaseId);
         if (mounted && token == _searchToken) {
           setState(() {
             _neteaseSong = song;
@@ -151,12 +164,15 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
       return;
     }
     try {
-      var songs = await _catalog.search(keyword);
+      var songs = await catalog.search(keyword);
+      if (!mounted || token != _searchToken) return;
       String? rewritten;
       if (songs.isEmpty && widget.rewriteKeyword != null) {
         final suggestion = await widget.rewriteKeyword!(keyword);
+        if (!mounted || token != _searchToken) return;
         if (suggestion != null && suggestion.trim().isNotEmpty) {
-          final retried = await _catalog.search(suggestion.trim());
+          final retried = await catalog.search(suggestion.trim());
+          if (!mounted || token != _searchToken) return;
           if (retried.isNotEmpty) {
             songs = retried;
             rewritten = suggestion.trim();
@@ -178,6 +194,25 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
         });
       }
     }
+  }
+
+  void _cancelSearch() {
+    _debounce?.cancel();
+    _searchToken++;
+    final previousCatalog = _catalog;
+    _catalog = GequbaoCatalog();
+    previousCatalog.close();
+    final previousNetease = _netease;
+    _netease = NeteaseCatalog();
+    previousNetease.close();
+    if (!mounted) return;
+    setState(() {
+      _searching = false;
+      _searchError = null;
+      _songs = const [];
+      _neteaseSong = null;
+      _rewrittenKeyword = null;
+    });
   }
 
   static String _failureDetail(Object error, String fallback) =>
@@ -204,10 +239,20 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
         if (!mounted) return;
         message = await saveLyrics(song, lyrics);
       } else {
-        if (!mounted || importSong == null) return;
-        download = await _downloadAudio(song, allowLowQuality);
-        if (download == null) return;
-        message = await importSong(song, download);
+        if (!mounted || (importSong == null && widget.downloadSong == null))
+          return;
+        if (widget.downloadSong case final task?) {
+          message = await task(
+            song.title,
+            song.artist,
+            allowLowQuality: allowLowQuality,
+            gequbaoId: song.id,
+          );
+        } else {
+          download = await _downloadAudio(song, allowLowQuality);
+          if (download == null) return;
+          message = await importSong!(song, download);
+        }
       }
       _showMessage(message);
     } on PlatformException catch (error) {
@@ -252,11 +297,21 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
         if (!mounted) return;
         message = await saveLyrics(synthetic, lyrics);
       } else {
-        if (!mounted || importSong == null) return;
-        download =
-            await _netease.download(song, allowLowQuality: allowLowQuality);
-        if (!mounted) return;
-        message = await importSong(synthetic, download);
+        if (!mounted || (importSong == null && widget.downloadSong == null))
+          return;
+        if (widget.downloadSong case final task?) {
+          message = await task(
+            song.title,
+            song.artist,
+            allowLowQuality: allowLowQuality,
+            neteaseId: song.id,
+          );
+        } else {
+          download =
+              await _netease.download(song, allowLowQuality: allowLowQuality);
+          if (!mounted) return;
+          message = await importSong!(synthetic, download);
+        }
       }
       _showMessage(message);
     } on PlatformException catch (error) {
@@ -307,7 +362,12 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
                 Expanded(
                     child: Text('网络结果',
                         style: Theme.of(context).textTheme.titleLarge)),
-                if (_neteaseSong == null && _songs.isNotEmpty)
+                if (_searching)
+                  TextButton(
+                    onPressed: _cancelSearch,
+                    child: const Text('取消搜索'),
+                  )
+                else if (_neteaseSong == null && _songs.isNotEmpty)
                   Text('${_songs.length} 首',
                       style: Theme.of(context).textTheme.bodySmall),
               ],

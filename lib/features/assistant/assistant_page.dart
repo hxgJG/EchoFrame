@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:music_downloader/music_downloader.dart' show DownloadCancelled;
 
 import '../../agent/agent_ai.dart';
 import '../../agent/agent_query.dart';
 import '../../agent/agent_session.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
+import '../../core/charts/chart_models.dart';
 import '../../core/models/lumio_settings.dart';
 import '../../core/models/media_item.dart';
 import '../../platform/assistant/assistant_history_store.dart';
@@ -500,6 +502,7 @@ class _AssistantPageState extends State<AssistantPage> {
       };
 
   String _describeError(Object error) => switch (error) {
+        DownloadCancelled() => '已取消下载。',
         FormatException(:final message) => message,
         StateError(:final message) => message,
         _ => '$error',
@@ -557,11 +560,16 @@ class _AssistantPageState extends State<AssistantPage> {
   Future<void> _runSideAction(AgentSideAction action) async {
     final state = widget.state;
     switch (action) {
-      case AgentOpenCharts():
+      case AgentOpenCharts(:final kind):
         if (!widget.isHome && mounted) {
           await Navigator.of(context).maybePop();
         }
-        state.selectSection(AppSection.charts);
+        state.openCharts(switch (kind) {
+          ChartKindFilter.hot => ChartKind.hot,
+          ChartKindFilter.fresh => ChartKind.fresh,
+          ChartKindFilter.rising => ChartKind.rising,
+          null => null,
+        });
       case AgentCalibrateLyrics(:final mediaId, :final title):
         final item = state.mediaForId(mediaId);
         if (item == null) {
@@ -639,17 +647,37 @@ class _AssistantPageState extends State<AssistantPage> {
     unawaited(_history.saveCurrent(const []));
   }
 
-  void _confirm(AgentActionPlan plan) {
+  Future<void> _confirm(AgentActionPlan plan) async {
     if (_submitting || !identical(_reply?.plan, plan)) return;
     final state = widget.state;
+    final turn = _turn;
     final previousRevision = state.playbackStartRevision;
-    final reply = _session.confirm(plan);
-    final item = state.currentItem;
-    if (state.playbackStartRevision != previousRevision && item != null) {
-      _playbackRequest = (revision: state.playbackStartRevision, id: item.id);
+    setState(() {
+      _reply = null;
+      _submitting = true;
+      _operationStatus = '正在处理，请稍候…';
+    });
+    try {
+      final reply = await _session.confirm(plan);
+      if (!_activeTurn(turn)) return;
+      final item = state.currentItem;
+      if (state.playbackStartRevision != previousRevision && item != null) {
+        _playbackRequest = (revision: state.playbackStartRevision, id: item.id);
+      }
+      _showReply(reply);
+      if (reply.openVideo && state.playbackError == null) _openPlayer();
+    } on Object catch (error) {
+      if (_activeTurn(turn)) {
+        _appendMessage('操作失败：${_describeError(error)}');
+      }
+    } finally {
+      if (_activeTurn(turn)) {
+        setState(() {
+          _submitting = false;
+          _operationStatus = null;
+        });
+      }
     }
-    _showReply(reply);
-    if (reply.openVideo && state.playbackError == null) _openPlayer();
   }
 
   Future<void> _confirmSide(AgentSidePlan plan) async {
@@ -1104,7 +1132,7 @@ class _AssistantPageState extends State<AssistantPage> {
                           ? null
                           : () {
                               if (plan != null) {
-                                _confirm(plan);
+                                unawaited(_confirm(plan));
                               } else if (sidePlan != null) {
                                 unawaited(_confirmSide(sidePlan));
                               }
@@ -1171,6 +1199,7 @@ class _AssistantPageState extends State<AssistantPage> {
         AgentQuerySort.recentlyAdded => '最新添加优先',
         AgentQuerySort.mostPlayed => '播放次数从多到少',
         AgentQuerySort.leastPlayed => '播放次数从少到多',
+        AgentQuerySort.recentlyPlayed => '最近播放优先',
       },
       '最多 ${query.limit} 项',
     ];

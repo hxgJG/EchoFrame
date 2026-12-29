@@ -10,7 +10,7 @@ extension _AgentToolRegistration on AgentSession {
     final registry = AgentToolRegistry();
     registry.register(AgentToolSpec(
       name: 'search_library',
-      description: '按歌名、歌手、专辑或关键词查找媒体库，返回匹配数量和前几条摘要。只读。',
+      description: '按歌名、歌手、专辑或关键词查找媒体库，可按最近播放历史筛选排序，返回匹配数量和前几条摘要。只读。',
       risk: AgentToolRisk.readOnly,
       params: const <AgentParam>[
         AgentParam(name: 'keyword', maxLength: 60),
@@ -27,6 +27,17 @@ extension _AgentToolRegistration on AgentSession {
           type: AgentParamType.integer,
           minimum: 1,
           maximum: 20,
+        ),
+        AgentParam(
+          name: 'sort',
+          type: AgentParamType.enumeration,
+          values: <String>[
+            'recent',
+            'mostPlayed',
+            'leastPlayed',
+            'recentlyPlayed',
+            'library',
+          ],
         ),
       ],
       execute: _searchLibraryTool,
@@ -74,6 +85,11 @@ extension _AgentToolRegistration on AgentSession {
       await _state.retryDownloadArchive();
       return AgentReply(_state.downloadArchiveWarning ?? '下载记录已恢复正常。');
     });
+    sideEffect(
+      'clear_playback_history',
+      '清空最近播放历史，不清除播放次数和媒体文件。',
+      (_) async => AgentReply((await _state.clearPlaybackHistory()).message),
+    );
     sideEffect(
       'cancel_download_task',
       '按任务 ID 取消正在执行的下载；结束后不会覆盖迟到进度。',
@@ -280,9 +296,17 @@ extension _AgentToolRegistration on AgentSession {
       album: args['album'] as String?,
       kind: kind,
       limit: (args['limit'] as int?) ?? 10,
+      sort: switch ('${args['sort'] ?? ''}') {
+        'recent' => AgentQuerySort.recentlyAdded,
+        'mostPlayed' => AgentQuerySort.mostPlayed,
+        'leastPlayed' => AgentQuerySort.leastPlayed,
+        'recentlyPlayed' => AgentQuerySort.recentlyPlayed,
+        _ => AgentQuerySort.libraryOrder,
+      },
     );
     final items = query.apply(_state.audioItems.followedBy(_state.videoItems),
-        resumePosition: _state.resumePositionFor);
+        resumePosition: _state.resumePositionFor,
+        playbackHistory: _state.playbackHistoryIds);
     return AgentToolResult.ok(<String, Object?>{
       'total': items.length,
       'items': <Map<String, Object?>>[

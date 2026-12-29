@@ -7,6 +7,7 @@ extension PortableBackupState on LumioAppState {
   void _beginPortableBackup() {
     final transfer = _deviceTransfer;
     if (_portableBackupBusy ||
+        _playlistWriteInFlight ||
         !_storageReady ||
         _storageRetrying ||
         _isScanningLibrary ||
@@ -23,6 +24,7 @@ extension PortableBackupState on LumioAppState {
         transfer?.approved == true) {
       throw StateError('请先完成扫描、歌词保存或设备互传，并关闭共享和连接。');
     }
+    _restoreDeferredWrites.addAll(_takePendingSavePartitions());
     _portableBackupBusy = true;
     _restoreRevision = _storageRevision;
     _lyricLibraryBusy = true;
@@ -377,15 +379,25 @@ extension PortableBackupState on LumioAppState {
     _savePlaylists();
   }
 
-  void _remapPortableReferences(
-      Iterable<MediaItem> scanned, Map<String, MediaItem> previousByPath) {
-    final remap = <String, String>{
-      for (final item in scanned)
-        if (previousByPath[item.path] case final previous?
-            when previous.id != item.id)
-          previous.id: item.id,
-    };
-    if (remap.isEmpty) return;
+  bool _remapPortableReferences(
+      Iterable<MediaItem> scanned, Map<String, MediaItem> previousByPath,
+      {bool persistPlaylists = true}) {
+    final scannedByPath = <String, List<MediaItem>>{};
+    for (final item in scanned) {
+      (scannedByPath[item.path] ??= <MediaItem>[]).add(item);
+    }
+    final remap = <String, String>{};
+    for (final entry in previousByPath.entries) {
+      final matches = scannedByPath[entry.key];
+      if (matches == null ||
+          matches.length != 1 ||
+          matches.single.id == entry.value.id ||
+          matches.single.kind != entry.value.kind) {
+        continue;
+      }
+      remap[entry.value.id] = matches.single.id;
+    }
+    if (remap.isEmpty) return false;
     if (_currentItem?.kind == MediaKind.audio) {
       _lastAudioItemId = _currentItem!.id;
     }
@@ -412,7 +424,8 @@ extension PortableBackupState on LumioAppState {
     if (current != null) {
       _currentItem = update(current).copyWith(id: remap[current.id]);
     }
-    _savePlaylists();
+    if (persistPlaylists) _savePlaylists();
+    return true;
   }
 
   void _remapLiveCollections(Map<String, String> remap) {
@@ -422,6 +435,7 @@ extension PortableBackupState on LumioAppState {
       return playlist.copyWith(mediaIds: playlist.mediaIds.map(id).toList());
     }).toList());
     _queueIds = _queueIds.map(id).toList();
+    _playbackHistoryIds = _playbackHistoryIds.map(id).toList(growable: false);
     _hiddenMediaIds = _hiddenMediaIds.map(id).toSet();
     _lastAudioItemId = remap[_lastAudioItemId] ?? _lastAudioItemId;
     _remapResumePositions(remap);

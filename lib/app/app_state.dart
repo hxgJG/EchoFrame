@@ -14,19 +14,23 @@ import 'package:music_downloader/music_downloader.dart'
     show
         DownloadAborted,
         DownloadAdvisor,
+        DownloadCancelled,
         KugouMv,
         KugouMvCatalog,
+        NeteaseCatalog,
         NeteaseMv,
         NeteaseMvCatalog,
         OnlineSongDownloader,
         QqMv,
-        QqMvCatalog;
+        QqMvCatalog,
+        QuarkDownload;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/ai/ai_client.dart';
 import '../core/ai/ai_download_advisor.dart';
 import '../core/backup/backup_settings.dart';
 import '../core/backup/portable_backup_format.dart';
+import '../core/charts/chart_models.dart';
 import '../core/device_transfer/transfer_protocol.dart';
 import '../core/lyrics/lrc_parser.dart';
 import '../core/lyrics/lyric_calibration.dart';
@@ -183,10 +187,17 @@ class LumioAppState extends ChangeNotifier {
   final PlaylistStore _playlistsStore = PlaylistStore();
   List<Playlist> get _playlists => _playlistsStore.value;
   List<String> _recentSearches = const <String>[];
+  List<String> _playbackHistoryIds = const <String>[];
+  static const int maxPlaybackHistory = 100;
   Set<String> _hiddenMediaIds = <String>{};
   final SettingsStore _settingsStore = SettingsStore();
   LumioSettings get _settings => _settingsStore.value;
   AppSection _section = AppSection.home;
+  ChartKind? _requestedChartKind;
+  bool _hasChartRequest = false;
+  final ValueNotifier<int> chartNavigation = ValueNotifier<int>(0);
+  final ValueNotifier<bool> restoreBusy = ValueNotifier<bool>(false);
+  bool get isRestoringUserData => restoreBusy.value;
   MusicSort _musicSort = MusicSort.addedAt;
   final PlaybackStore _playbackStore = PlaybackStore();
   MediaItem? get _currentItem => _playbackStore.currentItem;
@@ -224,6 +235,7 @@ class LumioAppState extends ChangeNotifier {
   bool _isDeletingSongFile = false;
   bool _isExportingLyrics = false;
   bool _portableBackupBusy = false;
+  bool _playlistWriteInFlight = false;
   bool _portableRestorePending = false;
   List<Object?> _portableSubtitleProjects = [];
   List<LyricLibraryEntry> _lyricLibrary = [];
@@ -237,6 +249,8 @@ class LumioAppState extends ChangeNotifier {
 
   /// 在线试听用的临时条目，只存在于当前进程，不进音乐库。
   final Map<String, MediaItem> _transientMedia = {};
+  _PlaybackSessionSnapshot? _transientSession;
+  bool _completionSuppressed = false;
 
   AiClient? _aiClient;
   AiDownloadAdvisor? _aiAdvisor;
@@ -266,6 +280,9 @@ class LumioAppState extends ChangeNotifier {
   bool _storageRetrying = false;
   bool _restoreWriteBlocked = false;
   Future<void>? _storageWriteTail;
+  Timer? _pendingSaveTimer;
+  final Set<AppStoragePartition> _pendingSavePartitions =
+      <AppStoragePartition>{};
   int _storageRevision = 0;
   int _restoreRevision = 0;
   final _restoreDeferredWrites = <AppStoragePartition>{};
@@ -364,6 +381,13 @@ class LumioAppState extends ChangeNotifier {
   int get audioCount => _audioItems.length;
   int get videoCount => _videoItems.length;
   int get playlistCount => _playlists.length;
+
+  List<String> get playbackHistoryIds =>
+      List<String>.unmodifiable(_playbackHistoryIds);
+
+  List<MediaItem> get recentlyPlayed => List<MediaItem>.unmodifiable(
+        _playbackHistoryIds.map(_findItem).whereType<MediaItem>(),
+      );
 
   List<MediaItem> get queueItems {
     final cached = _queueItemsCache;
@@ -580,6 +604,10 @@ class LumioAppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _pendingSaveTimer?.cancel();
+    _pendingSaveTimer = null;
+    chartNavigation.dispose();
+    restoreBusy.dispose();
     _downloads.dispose();
     _aiClient?.close();
     _aiClient = null;

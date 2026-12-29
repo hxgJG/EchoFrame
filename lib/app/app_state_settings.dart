@@ -2,6 +2,22 @@ part of 'app_state.dart';
 
 /// 主题、字幕外观、扫描范围与播放偏好等设置项。
 extension SettingsState on LumioAppState {
+  bool get hasRequestedChartKind => _hasChartRequest;
+
+  void openCharts(ChartKind? kind) {
+    _requestedChartKind = kind;
+    _hasChartRequest = true;
+    chartNavigation.value++;
+    selectSection(AppSection.charts);
+    _notify();
+  }
+
+  ChartKind? takeRequestedChartKind() {
+    if (!_hasChartRequest) return null;
+    _hasChartRequest = false;
+    return _requestedChartKind;
+  }
+
   void selectSection(AppSection section) {
     if (_section == section) {
       return;

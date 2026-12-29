@@ -157,7 +157,14 @@ extension OnlineDownloadState on LumioAppState {
         // 正在看的就是这条流，切到本地文件后接着播。
         if (_currentItem?.id == streamId) {
           final position = _position;
-          play(mv, startPosition: position);
+          final autoplay = _isPlaying;
+          replaceTransientWithLocal(
+            streamId,
+            mv,
+            position: position,
+            autoplay: autoplay,
+          );
+        } else {
           releaseTransient(streamId);
         }
         final qualityNote = chosen.height < 720 ? '，未找到 720p 以上版本' : '';
@@ -365,6 +372,9 @@ extension OnlineDownloadState on LumioAppState {
     String title,
     String artist, {
     Duration? expectedDuration,
+    bool allowLowQuality = false,
+    bool streamWhileDownloading = true,
+    String gequbaoId = 'agent',
     void Function(String message)? onStatus,
     String? retryTaskId,
   }) async {
@@ -388,6 +398,7 @@ extension OnlineDownloadState on LumioAppState {
       final download = await downloader.download(
         title,
         artist,
+        allowLowQuality: allowLowQuality,
         expectedDuration: expectedDuration,
         onStatus: (message) {
           if (_downloadAborted(task)) return;
@@ -396,7 +407,11 @@ extension OnlineDownloadState on LumioAppState {
         },
         isCancelled: () => _downloadAborted(task),
         onDirectUrl: (direct) {
-          if (_downloadAborted(task) || retryTaskId != null) return;
+          if (_downloadAborted(task) ||
+              retryTaskId != null ||
+              !streamWhileDownloading) {
+            return;
+          }
           // 拿到直链立刻起播，下载在后台继续。
           final id = 'song-stream-${_shortHash('$title|$artist')}';
           streamId = id;
@@ -427,26 +442,80 @@ extension OnlineDownloadState on LumioAppState {
         },
       );
       try {
-        _checkDownload(task);
-        _downloads.markImporting(task);
-        _updateDownload(task, message: '正在入库…');
-        final imported = await importOnlineAudio(
-          source: download.file,
-          gequbaoId: 'agent',
+        return await _importFinishedOnlineSong(
+          task: task,
+          download: download,
           title: title,
           artist: artist,
-          extension: download.extension,
-          duration: download.duration,
+          gequbaoId: gequbaoId,
+          streamId: streamId,
         );
-        _finishDownload(task,
-            ok: true, message: '已入库', resultMediaId: imported.id);
-        // 正在听这条流时切到本地文件，避免继续占着网络。
-        if (streamId != null && _currentItem?.id == streamId) {
-          final position = _position;
-          play(imported, startPosition: position);
-          releaseTransient(streamId!);
+      } finally {
+        try {
+          await download.file.delete();
+        } on FileSystemException {
+          // 导入后临时文件可能已被系统清理。
         }
-        return imported;
+      }
+    } on DownloadAborted {
+      _markCancelled(task);
+      throw const FormatException('已取消下载，已保存的进度会保留。');
+    } on DownloadCancelled {
+      _markCancelled(task);
+      rethrow;
+    } on FormatException catch (error) {
+      _finishDownload(task, ok: false, message: error.message);
+      rethrow;
+    } on Object catch (error) {
+      _finishDownload(task, ok: false, message: '$error');
+      rethrow;
+    } finally {
+      downloader.close();
+      _downloads.endUnwinding(task.id);
+    }
+  }
+
+  /// 网易云外链下载也走同一任务、入库和临时播放收尾流程。
+  Future<MediaItem> downloadNeteaseOnlineSong(
+    String title,
+    String artist,
+    String songId, {
+    Duration? expectedDuration,
+    bool allowLowQuality = false,
+    bool streamWhileDownloading = true,
+    void Function(String message)? onStatus,
+    String? retryTaskId,
+  }) async {
+    await startupReady;
+    if (_disposed) throw StateError('应用已关闭。');
+    final task = _beginDownload(
+      id: retryTaskId ?? 'song-netease-$songId',
+      title: artist.isEmpty ? title : '$title - $artist',
+      kind: MediaKind.audio,
+      sourceTitle: title,
+      sourceArtist: artist,
+      expectedDuration: expectedDuration,
+    );
+    final catalog = NeteaseCatalog();
+    try {
+      _updateDownload(task, message: '正在获取网易云歌曲信息');
+      final song = await catalog.resolve(songId);
+      _checkDownload(task);
+      final resolvedTitle = title.trim().isEmpty ? song.title : title;
+      final resolvedArtist = artist.trim().isEmpty ? song.artist : artist;
+      _updateDownload(task, message: '正在下载歌曲');
+      final download =
+          await catalog.download(song, allowLowQuality: allowLowQuality);
+      try {
+        _checkDownload(task);
+        return await _importFinishedOnlineSong(
+          task: task,
+          download: download,
+          title: resolvedTitle,
+          artist: resolvedArtist,
+          gequbaoId: 'n163-$songId',
+          streamId: null,
+        );
       } finally {
         try {
           await download.file.delete();
@@ -464,9 +533,45 @@ extension OnlineDownloadState on LumioAppState {
       _finishDownload(task, ok: false, message: '$error');
       rethrow;
     } finally {
-      downloader.close();
+      catalog.close();
       _downloads.endUnwinding(task.id);
     }
+  }
+
+  Future<MediaItem> _importFinishedOnlineSong({
+    required DownloadTask task,
+    required QuarkDownload download,
+    required String title,
+    required String artist,
+    required String gequbaoId,
+    required String? streamId,
+  }) async {
+    _checkDownload(task);
+    _downloads.markImporting(task);
+    _updateDownload(task, message: '正在入库…');
+    final imported = await importOnlineAudio(
+      source: download.file,
+      gequbaoId: gequbaoId,
+      title: title,
+      artist: artist,
+      extension: download.extension,
+      duration: download.duration,
+    );
+    _finishDownload(task, ok: true, message: '已入库', resultMediaId: imported.id);
+    // 正在听这条流时切到本地文件，避免继续占着网络。
+    if (streamId != null && _currentItem?.id == streamId) {
+      final position = _position;
+      final autoplay = _isPlaying;
+      replaceTransientWithLocal(
+        streamId,
+        imported,
+        position: position,
+        autoplay: autoplay,
+      );
+    } else if (streamId != null) {
+      releaseTransient(streamId);
+    }
+    return imported;
   }
 }
 

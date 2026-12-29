@@ -9,6 +9,12 @@ extension PlaybackState on LumioAppState {
   /// 播放一首不在音乐库里的临时音频（在线试听）：不写库、不参与扫描，
   /// 队列只保留这一首，避免把临时文件混进用户歌单。
   void playTransient(MediaItem item) {
+    if (restoreBusy.value) return;
+    final entered = _enterTransientSession();
+    if (entered) {
+      _recordPosition();
+      _saveState();
+    }
     _transientMedia[item.id] = item;
     _queueIds = <String>[item.id];
     _play(item, useExplicitQueue: true, manual: true);
@@ -18,6 +24,12 @@ extension PlaybackState on LumioAppState {
   ///
   /// 条目只存在于内存（[releaseTransient] 释放），下载完成后再换成入库条目。
   void playStreaming(MediaItem item, {Duration startPosition = Duration.zero}) {
+    if (restoreBusy.value) return;
+    final entered = _enterTransientSession();
+    if (entered) {
+      _recordPosition();
+      _saveState();
+    }
     _transientMedia[item.id] = item;
     _queueIds = <String>[item.id];
     _play(item,
@@ -25,26 +37,166 @@ extension PlaybackState on LumioAppState {
   }
 
   /// 清理不再使用的试听条目与文件。
-  void releaseTransient(String mediaId) {
+  void releaseTransient(String mediaId, {bool restoreSession = true}) {
     final item = _transientMedia.remove(mediaId);
     if (item == null) return;
+    final wasCurrent = _currentItem?.id == mediaId;
     if (_queueIds.contains(mediaId)) {
       _queueIds =
           _queueIds.where((id) => id != mediaId).toList(growable: false);
     }
+    _deleteTransientFile(item);
+    if (wasCurrent && restoreSession) {
+      _restoreMainSession();
+      return;
+    }
+    if (wasCurrent && !restoreSession && _transientSession == null) {
+      _currentItem = null;
+    }
+    _notify();
+  }
+
+  bool _enterTransientSession() {
+    if (_transientSession != null) return false;
+    _transientSession = _PlaybackSessionSnapshot(
+      current: _currentItem,
+      position: _position,
+      queueIds: List<String>.of(_queueIds),
+      isPlaying: _isPlaying,
+      lastAudioItemId: _currentItem?.kind == MediaKind.audio
+          ? _currentItem!.id
+          : _lastAudioItemId,
+      lastAudioPosition: _currentItem?.kind == MediaKind.audio
+          ? _position
+          : _lastAudioPosition,
+    );
+    return true;
+  }
+
+  void _deleteTransientFile(MediaItem item) {
+    if (item.streaming ||
+        item.path.isEmpty ||
+        item.path.startsWith('http://') ||
+        item.path.startsWith('https://')) {
+      return;
+    }
     try {
-      if (item.path.isNotEmpty) File(item.path).deleteSync();
+      File(item.path).deleteSync();
     } on FileSystemException {
       // 文件可能已随缓存清理删除。
     }
+  }
+
+  /// 用户改播正式媒体时丢弃临时会话，只保留正式的队列顺序。
+  void _clearTransientSession({bool restoreQueue = true}) {
+    final snapshot = _transientSession;
+    if (snapshot == null && _transientMedia.isEmpty) return;
+    final transientIds = _transientMedia.keys.toSet();
+    _transientSession = null;
+    for (final item in _transientMedia.values) {
+      _deleteTransientFile(item);
+    }
+    _transientMedia.clear();
+    final onlyTransient =
+        _queueIds.isNotEmpty && _queueIds.every(transientIds.contains);
+    if (restoreQueue && snapshot != null && onlyTransient) {
+      _queueIds = List<String>.of(snapshot.queueIds);
+    } else {
+      _queueIds = _queueIds.where((id) => !transientIds.contains(id)).toList();
+    }
+    if (_currentItem != null && transientIds.contains(_currentItem!.id)) {
+      _currentItem = null;
+    }
+  }
+
+  /// 退出试听或流式播放后，恢复进入前的正式会话。
+  void _restoreMainSession() {
+    final snapshot = _transientSession;
+    if (snapshot == null) {
+      _stopPositionTimer();
+      _isPlaying = false;
+      _currentItem = null;
+      unawaited(_playbackRepository.stop());
+      _notify();
+      return;
+    }
+    _transientSession = null;
+    _queueIds = List<String>.of(snapshot.queueIds);
+    _currentItem = snapshot.current == null
+        ? null
+        : (_findItem(snapshot.current!.id) ?? snapshot.current);
+    _position = snapshot.position;
+    _positionSampledAt = DateTime.now();
+    _lastAudioItemId = snapshot.lastAudioItemId;
+    _lastAudioPosition = snapshot.lastAudioPosition;
+    _playbackError = null;
+    _playbackNeedsReload = false;
+    final current = _currentItem;
+    final shouldPlay = snapshot.isPlaying && current != null;
+    _isPlaying = shouldPlay;
+    if (shouldPlay) _completionSuppressed = false;
+    if (current == null) {
+      _stopPositionTimer();
+      unawaited(_playbackRepository.stop());
+    } else {
+      final prioritizeQueue = _queueIds.isNotEmpty;
+      final playback = _playbackRepository.play(
+        current,
+        _position,
+        queue: _nativePlaybackQueue(current, prioritizeQueue),
+        prioritizeQueue: prioritizeQueue,
+      );
+      if (shouldPlay) {
+        _startPositionTimer();
+      } else {
+        _stopPositionTimer();
+        unawaited(playback.then((_) => _playbackRepository.pause()));
+      }
+    }
+    _saveState();
     _notify();
+  }
+
+  /// 流式下载完成时用本地文件接续当前播放，不把临时 ID 留给队列或存档。
+  void replaceTransientWithLocal(
+    String mediaId,
+    MediaItem local, {
+    required Duration position,
+    required bool autoplay,
+  }) {
+    final wasCurrent = _currentItem?.id == mediaId;
+    final snapshot = _transientSession;
+    final transient = _transientMedia.remove(mediaId);
+    if (transient != null) _deleteTransientFile(transient);
+    _transientSession = null;
+    if (!wasCurrent) {
+      _notify();
+      return;
+    }
+    final onlyTransient = _queueIds.isNotEmpty &&
+        _queueIds
+            .every((id) => id == mediaId || _transientMedia.containsKey(id));
+    if (snapshot != null && onlyTransient) {
+      _queueIds = List<String>.of(snapshot.queueIds);
+    } else {
+      _queueIds = _queueIds.where((id) => id != mediaId).toList();
+    }
+    _currentItem = null;
+    _play(local, startPosition: position, autoplay: autoplay);
   }
 
   void _play(MediaItem item,
       {Duration? startPosition,
       bool useExplicitQueue = false,
-      bool manual = false}) {
+      bool manual = false,
+      bool autoplay = true}) {
+    if (restoreBusy.value) {
+      _playbackError = '正在恢复备份，请稍候再试。';
+      _notify();
+      return;
+    }
     final revision = ++_playbackStartRevision;
+    _completionSuppressed = false;
     // 用户主动点歌时，歌曲维度至少再留一首，避免刚点就被定时停掉。
     if (manual &&
         _sleepTimerMode == SleepTimerMode.songs &&
@@ -56,9 +208,15 @@ extension PlaybackState on LumioAppState {
       _notify();
       return;
     }
-    _recordPosition();
-    item = _findItem(item.id) ?? item;
-    _rememberAudioPlayback();
+    final isTransient = _transientMedia.containsKey(item.id);
+    if (!isTransient) {
+      _clearTransientSession();
+      _recordPosition();
+      item = _findItem(item.id) ?? item;
+      _rememberAudioPlayback();
+    } else {
+      item = _transientMedia[item.id] ?? item;
+    }
     _playbackNeedsReload = false;
     _playbackEpoch++;
     _lyricCalibration = null;
@@ -66,12 +224,18 @@ extension PlaybackState on LumioAppState {
     final initialPosition = startPosition ?? _initialPlaybackPosition(item);
     _videoAspectRatio = null;
     _playbackError = null;
-    _currentItem = item.copyWith(playCount: item.playCount + 1);
+    _currentItem =
+        isTransient ? item : item.copyWith(playCount: item.playCount + 1);
     _position = initialPosition;
     _positionSampledAt = DateTime.now();
-    _isPlaying = true;
-    _replaceItem(_currentItem!);
-    _startPositionTimer();
+    _isPlaying = autoplay;
+    if (autoplay) _completionSuppressed = false;
+    if (!isTransient) _replaceItem(_currentItem!);
+    if (autoplay) {
+      _startPositionTimer();
+    } else {
+      _stopPositionTimer();
+    }
     _playbackRepository.setSpeed(_playbackSpeed);
     _playbackRepository.setCrossfadeDuration(
       Duration(seconds: _settings.crossfadeSeconds),
@@ -82,14 +246,16 @@ extension PlaybackState on LumioAppState {
     // Queue edits replace the list, including while native playback starts.
     final initialQueueIds = _queueIds;
     final prioritizeQueue = useExplicitQueue || initialQueueIds.isNotEmpty;
-    _playbackRepository
-        .play(
+    final startedMediaId = _currentItem!.id;
+    final playback = _playbackRepository.play(
       _currentItem!,
       _position,
       queue: _nativePlaybackQueue(_currentItem!, prioritizeQueue),
       prioritizeQueue: prioritizeQueue,
-    )
-        .catchError(
+    );
+    final ready =
+        autoplay ? playback : playback.then((_) => _playbackRepository.pause());
+    ready.catchError(
       (Object error) {
         if (_disposed || revision != _playbackStartRevision) return;
         _playbackError = error.toString();
@@ -108,17 +274,31 @@ extension PlaybackState on LumioAppState {
         _notify();
       },
     );
-    _saveState(
-      partitions: const <AppStoragePartition>{
-        AppStoragePartition.session,
+    if (autoplay && !isTransient) {
+      unawaited(
+        playback.then(
+          (_) {
+            if (_disposed || restoreBusy.value) return;
+            if (_currentItem?.id == startedMediaId && _isPlaying) {
+              _recordPlaybackHistory(startedMediaId);
+            }
+          },
+          onError: (Object _, StackTrace __) {},
+        ),
+      );
+    }
+    if (!isTransient) {
+      _saveState();
+      _scheduleSave(partitions: const <AppStoragePartition>{
         AppStoragePartition.library,
-      },
-    );
-    unawaited(_loadOnlineEnhancement(_currentItem!));
+      });
+      unawaited(_loadOnlineEnhancement(_currentItem!));
+    }
     _notify();
   }
 
   void togglePlaying() {
+    if (restoreBusy.value) return;
     _interruptionController.cancelPendingResume();
     if (_currentItem == null) {
       _currentItem = _audioItems.isNotEmpty
@@ -140,6 +320,11 @@ extension PlaybackState on LumioAppState {
     }
     _isPlaying = !_isPlaying;
     if (_isPlaying) {
+      _completionSuppressed = false;
+      if (_currentItem != null &&
+          !_transientMedia.containsKey(_currentItem!.id)) {
+        _recordPlaybackHistory(_currentItem!.id);
+      }
       _playbackStartRevision++;
       _playbackRepository.setVolumeScale(1.0);
       _startPositionTimer();
@@ -172,6 +357,10 @@ extension PlaybackState on LumioAppState {
         },
       );
     } else {
+      if (_currentItem != null &&
+          _transientMedia.containsKey(_currentItem!.id)) {
+        _transientSession = _transientSession?.copyWith(isPlaying: false);
+      }
       _saveResumePosition(forceSave: true);
       _stopPositionTimer();
       _playbackRepository.pause();
@@ -182,8 +371,52 @@ extension PlaybackState on LumioAppState {
 
   void _rememberAudioPlayback() {
     if (_currentItem?.kind != MediaKind.audio) return;
+    if (_findItem(_currentItem!.id) == null) return;
     _lastAudioItemId = _currentItem!.id;
     _lastAudioPosition = _position;
+  }
+
+  void _recordPlaybackHistory(String mediaId) {
+    if (restoreBusy.value ||
+        _transientMedia.containsKey(mediaId) ||
+        _findItem(mediaId) == null) {
+      return;
+    }
+    if (_playbackHistoryIds.isNotEmpty &&
+        _playbackHistoryIds.first == mediaId) {
+      return;
+    }
+    _playbackHistoryIds = <String>[
+      mediaId,
+      ..._playbackHistoryIds.where((id) => id != mediaId),
+    ].take(LumioAppState.maxPlaybackHistory).toList(growable: false);
+    _scheduleSave();
+    _notify();
+  }
+
+  Future<AppCommandResult> clearPlaybackHistory() async {
+    if (restoreBusy.value || _portableBackupBusy) {
+      return const AppCommandResult.conflict('正在备份或恢复，请稍后再清空播放记录。');
+    }
+    if (_isStorageReadOnly || _storageRetrying) {
+      return const AppCommandResult.unavailable('本地状态暂不可写，未清空播放记录。');
+    }
+    if (_playbackHistoryIds.isEmpty) {
+      return const AppCommandResult.unchanged('还没有播放记录。');
+    }
+    final previous = _playbackHistoryIds;
+    _playbackHistoryIds = const <String>[];
+    _notify();
+    try {
+      await _queueStateSave(const <AppStoragePartition>{
+        AppStoragePartition.session,
+      }, checked: true);
+      return const AppCommandResult.succeeded('已清空播放记录，播放次数不受影响。');
+    } on Object {
+      _playbackHistoryIds = previous;
+      _notify();
+      return const AppCommandResult.failed('播放记录未保存，原记录已保留，请重试。');
+    }
   }
 
   void _restoreAudioPlayback() {
@@ -223,6 +456,7 @@ extension PlaybackState on LumioAppState {
   }
 
   void next() {
+    if (restoreBusy.value) return;
     final queued = _popNextQueuedItem();
     if (queued != null) {
       play(queued);
@@ -247,6 +481,7 @@ extension PlaybackState on LumioAppState {
   }
 
   void previous() {
+    if (restoreBusy.value) return;
     final current = _currentItem;
     final pool =
         (current?.kind == MediaKind.video ? _videoItems : _sortedAudioItems())
@@ -365,6 +600,7 @@ extension PlaybackState on LumioAppState {
   }
 
   void seekToFraction(double fraction) {
+    if (restoreBusy.value) return;
     final item = _currentItem;
     if (item == null) {
       return;
@@ -494,6 +730,8 @@ extension PlaybackState on LumioAppState {
   /// 定时真正生效：淡出后暂停并清空状态。
   void _stopForSleepTimer() {
     _cancelSleepTimers();
+    _transientSession = _transientSession?.copyWith(isPlaying: false);
+    _completionSuppressed = true;
     _isPlaying = false;
     _stopPositionTimer();
     _saveResumePosition(forceSave: true);
@@ -539,6 +777,7 @@ extension PlaybackState on LumioAppState {
   }
 
   void _startSleepFade() {
+    if (_sleepTimerFinishSong) return;
     _sleepFadeTimer?.cancel();
     _sleepFadeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       final endsAt = _sleepTimerEndsAt;
@@ -589,6 +828,7 @@ extension PlaybackState on LumioAppState {
   }
 
   void addToQueue(String mediaId) {
+    if (restoreBusy.value) return;
     if (_findItem(mediaId) == null) {
       return;
     }
@@ -602,6 +842,7 @@ extension PlaybackState on LumioAppState {
   /// 备份中尚未关联本机文件的记录会被跳过。
   /// 默认保留原有队列。允许调用方在用户确认后以合集替换队列。
   void playAll(Iterable<String> mediaIds, {bool replaceQueue = false}) {
+    if (restoreBusy.value) return;
     final items = _itemsForIds(mediaIds.toList(growable: false))
         .where((item) => item.sourceId != portableMediaSource)
         .toList(growable: false);
@@ -613,6 +854,7 @@ extension PlaybackState on LumioAppState {
   }
 
   void addManyToQueue(Iterable<String> mediaIds) {
+    if (restoreBusy.value) return;
     final validIds = mediaIds.where((id) => _findItem(id) != null).toList();
     if (validIds.isEmpty) {
       return;
@@ -624,6 +866,7 @@ extension PlaybackState on LumioAppState {
   }
 
   void removeFromQueue(String mediaId) {
+    if (restoreBusy.value) return;
     final ids = List<String>.from(_queueIds);
     ids.remove(mediaId);
     _queueIds = ids;
@@ -633,6 +876,7 @@ extension PlaybackState on LumioAppState {
   }
 
   void removeFromQueueAt(int index) {
+    if (restoreBusy.value) return;
     final ids = List<String>.from(_queueIds);
     if (index < 0 || index >= ids.length) {
       return;
@@ -645,6 +889,7 @@ extension PlaybackState on LumioAppState {
   }
 
   void reorderQueue(int oldIndex, int newIndex) {
+    if (restoreBusy.value) return;
     final ids = List<String>.from(_queueIds);
     if (!_canReorder(ids, oldIndex, newIndex)) {
       return;
@@ -657,6 +902,7 @@ extension PlaybackState on LumioAppState {
   }
 
   void clearQueue() {
+    if (restoreBusy.value) return;
     if (_queueIds.isEmpty) {
       return;
     }
@@ -667,6 +913,7 @@ extension PlaybackState on LumioAppState {
   }
 
   void _handlePlaybackEvent(PlaybackEvent event) {
+    if (restoreBusy.value) return;
     if (_playbackNeedsReload &&
         (event.type == PlaybackEventType.completed ||
             event.type == PlaybackEventType.mediaItemChanged ||
@@ -716,15 +963,21 @@ extension PlaybackState on LumioAppState {
         _isInPictureInPicture = event.isInPictureInPicture;
         _notify();
       case PlaybackEventType.mediaItemChanged:
-        _handleNativeMediaItemChanged(event.mediaId,
-            restarted: event.restarted);
+        final stopForSleepTimer =
+            event.natural && _sleepTimerHandledCompletion();
+        _handleNativeMediaItemChanged(
+          event.mediaId,
+          restarted: event.restarted ||
+              (event.natural && event.mediaId == _currentItem?.id),
+          autoplay: !stopForSleepTimer,
+        );
       case PlaybackEventType.nativePlaybackStateChanged:
         _handleNativePlaybackStateChanged(event.isPlaying);
     }
   }
 
   void _handleNativeMediaItemChanged(String? mediaId,
-      {bool restarted = false}) {
+      {bool restarted = false, bool autoplay = true}) {
     if (mediaId == null || (mediaId == _currentItem?.id && !restarted)) {
       return;
     }
@@ -732,6 +985,8 @@ extension PlaybackState on LumioAppState {
     if (item == null) {
       return;
     }
+    final isTransient = _transientMedia.containsKey(mediaId);
+    if (!isTransient) _clearTransientSession();
     final queueIndex = _queueIds.indexOf(mediaId);
     if (queueIndex >= 0) {
       final nextQueueIds = List<String>.from(_queueIds)..removeAt(queueIndex);
@@ -740,20 +995,28 @@ extension PlaybackState on LumioAppState {
     _playbackStartRevision++;
     _playbackEpoch++;
     _lyricCalibration = null;
-    _recordPosition();
-    _rememberAudioPlayback();
+    if (!isTransient) {
+      _recordPosition();
+      _rememberAudioPlayback();
+    }
     final resume = restarted ? Duration.zero : _initialPlaybackPosition(item);
     _setResumePosition(item, resume);
-    _currentItem = item.copyWith(playCount: item.playCount + 1);
+    _currentItem =
+        isTransient ? item : item.copyWith(playCount: item.playCount + 1);
     _videoAspectRatio = null;
     _playbackError = null;
-    _replaceItem(_currentItem!);
+    if (!isTransient) _replaceItem(_currentItem!);
     _position = resume;
     _positionSampledAt = DateTime.now();
+    if (autoplay && !isTransient) _recordPlaybackHistory(item.id);
     if (resume > Duration.zero) unawaited(_playbackRepository.seek(resume));
-    _isPlaying = true;
+    _isPlaying = autoplay;
+    if (autoplay) {
+      _startPositionTimer();
+    } else {
+      _stopPositionTimer();
+    }
     if (_queueIds.isNotEmpty) _syncNativeQueue();
-    _startPositionTimer();
     _saveState(
       partitions: const <AppStoragePartition>{
         AppStoragePartition.session,
@@ -771,6 +1034,10 @@ extension PlaybackState on LumioAppState {
     if (isPlaying) {
       _startPositionTimer();
     } else {
+      if (_currentItem != null &&
+          _transientMedia.containsKey(_currentItem!.id)) {
+        _transientSession = _transientSession?.copyWith(isPlaying: false);
+      }
       _stopPositionTimer();
       _recordPosition();
     }
@@ -783,6 +1050,9 @@ extension PlaybackState on LumioAppState {
       return;
     }
     _isPlaying = false;
+    if (_currentItem != null && _transientMedia.containsKey(_currentItem!.id)) {
+      _transientSession = _transientSession?.copyWith(isPlaying: false);
+    }
     _stopPositionTimer();
     _recordPosition();
     _saveState();
@@ -797,8 +1067,16 @@ extension PlaybackState on LumioAppState {
   }
 
   void _handlePlaybackCompleted() {
-    if (_sleepTimerHandledCompletion()) return;
     final current = _currentItem;
+    if (_completionSuppressed) {
+      return;
+    }
+    if (current != null && _transientMedia.containsKey(current.id)) {
+      _position = Duration.zero;
+      releaseTransient(current.id);
+      return;
+    }
+    if (_sleepTimerHandledCompletion()) return;
     if (current == null) {
       _isPlaying = false;
       _stopPositionTimer();
@@ -849,7 +1127,10 @@ extension PlaybackState on LumioAppState {
   }
 
   Future<void> _syncPlaybackPosition() async {
-    if (!_isPlaying || _positionQueryInFlight || _disposed) {
+    if (!_isPlaying ||
+        _positionQueryInFlight ||
+        _disposed ||
+        restoreBusy.value) {
       return;
     }
     final epoch = _playbackEpoch;
@@ -1039,4 +1320,32 @@ extension PlaybackState on LumioAppState {
     _queueIds = unresolved;
     return null;
   }
+}
+
+class _PlaybackSessionSnapshot {
+  const _PlaybackSessionSnapshot({
+    required this.current,
+    required this.position,
+    required this.queueIds,
+    required this.isPlaying,
+    required this.lastAudioItemId,
+    required this.lastAudioPosition,
+  });
+
+  final MediaItem? current;
+  final Duration position;
+  final List<String> queueIds;
+  final bool isPlaying;
+  final String? lastAudioItemId;
+  final Duration lastAudioPosition;
+
+  _PlaybackSessionSnapshot copyWith({bool? isPlaying}) =>
+      _PlaybackSessionSnapshot(
+        current: current,
+        position: position,
+        queueIds: queueIds,
+        isPlaying: isPlaying ?? this.isPlaying,
+        lastAudioItemId: lastAudioItemId,
+        lastAudioPosition: lastAudioPosition,
+      );
 }

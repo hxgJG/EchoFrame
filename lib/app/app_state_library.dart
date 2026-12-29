@@ -37,6 +37,7 @@ extension CustomArtworkState on LumioAppState {
   }
 
   Future<String> applyCustomArtwork(String mediaId, Uint8List bytes) async {
+    if (restoreBusy.value) return '正在恢复备份，请稍后再更换封面。';
     final item = _findItem(mediaId);
     if (item == null) return '歌曲已移除，未更换封面。';
     if (bytes.isEmpty || bytes.length > 20 * 1024 * 1024) {
@@ -58,6 +59,7 @@ extension CustomArtworkState on LumioAppState {
       if (!await file.exists()) await file.writeAsBytes(bytes, flush: true);
       final latest = _findItem(mediaId);
       if (latest == null) return '歌曲已移除，未更换封面。';
+      if (restoreBusy.value) return '正在恢复备份，未更换封面。';
       _replaceItem(latest.copyWith(artworkPath: file.path));
       _saveState(partitions: const <AppStoragePartition>{
         AppStoragePartition.library,
@@ -99,6 +101,12 @@ extension MediaLibraryState on LumioAppState {
   Future<MediaFileOperationResult> deleteMediaFiles(
     Iterable<String> mediaIds,
   ) async {
+    if (restoreBusy.value) {
+      return const MediaFileOperationResult(
+        status: MediaFileOperationStatus.failed,
+        message: '正在恢复备份，请稍后再移除媒体。',
+      );
+    }
     final ids = mediaIds.where((id) => _findItem(id) != null).toSet();
     if (ids.isEmpty) {
       return const MediaFileOperationResult(
@@ -110,6 +118,8 @@ extension MediaLibraryState on LumioAppState {
       _stopPlayback();
     }
     _hiddenMediaIds = <String>{..._hiddenMediaIds, ...ids};
+    _playbackHistoryIds =
+        _playbackHistoryIds.where((id) => !ids.contains(id)).toList();
     ids.forEach(_resumePositions.remove);
     _libraryStore.replaceAudio(visibleMediaItems(_audioItems, ids));
     _libraryStore.replaceVideo(visibleMediaItems(_videoItems, ids));
@@ -159,7 +169,9 @@ extension MediaLibraryState on LumioAppState {
       status: MediaFileOperationStatus.failed,
       message: '媒体库正在更新，请稍后重试。',
     );
-    if (lyricLibraryBusy || _isUpdatingMediaSources) return busy;
+    if (lyricLibraryBusy || _isUpdatingMediaSources || restoreBusy.value) {
+      return busy;
+    }
     final item = _findItem(confirmed.id);
     if (item == null ||
         item.path != confirmed.path ||
@@ -243,6 +255,8 @@ extension MediaLibraryState on LumioAppState {
       );
     }).toList());
     _receivedMedia.remove(id);
+    _playbackHistoryIds =
+        _playbackHistoryIds.where((entry) => entry != id).toList();
     _receivedDigests.remove(id);
     _appliedTransfers.removeWhere((_, localId) => 'transfer-$localId' == id);
     _lyricFingerprints.remove(item.path);
@@ -257,6 +271,7 @@ extension MediaLibraryState on LumioAppState {
   }
 
   Future<void> restoreHiddenMedia() async {
+    if (restoreBusy.value) return;
     if (_hiddenMediaIds.isEmpty) {
       return;
     }
@@ -309,16 +324,15 @@ extension MediaLibraryState on LumioAppState {
   }
 
   void toggleFavorite(String mediaId) {
+    if (restoreBusy.value) return;
     final current = _findItem(mediaId);
     if (current == null) {
       return;
     }
     _replaceItem(current.copyWith(isFavorite: !current.isFavorite));
-    _saveState(
-      partitions: const <AppStoragePartition>{
-        AppStoragePartition.library,
-      },
-    );
+    _scheduleSave(partitions: const <AppStoragePartition>{
+      AppStoragePartition.library,
+    });
     _notify();
   }
 
@@ -328,6 +342,7 @@ extension MediaLibraryState on LumioAppState {
     String? artist,
     String? album,
   }) {
+    if (restoreBusy.value) return;
     final current = _findItem(mediaId);
     if (current == null) {
       return;
@@ -349,16 +364,17 @@ extension MediaLibraryState on LumioAppState {
             nextAlbum == null || nextAlbum.isEmpty ? current.album : nextAlbum,
       ),
     );
-    _saveState(
-      partitions: const <AppStoragePartition>{
-        AppStoragePartition.library,
-      },
-    );
+    _scheduleSave(partitions: const <AppStoragePartition>{
+      AppStoragePartition.library,
+    });
     _notify();
   }
 
   Future<void> scanMediaLibrary() async {
-    if (_isScanningLibrary || _lyricLibraryBusy || _isDeletingSongFile) {
+    if (_isScanningLibrary ||
+        _lyricLibraryBusy ||
+        _isDeletingSongFile ||
+        restoreBusy.value) {
       return;
     }
     _isScanningLibrary = true;
@@ -366,34 +382,44 @@ extension MediaLibraryState on LumioAppState {
     _mediaScanStatusMessage = _libraryStatusMessage;
     _notify();
 
-    var result = await _mediaLibraryRepository.scan(
-      MediaLibraryScanFilter(
-        minimumAudioDuration: _settings.minimumAudioDuration,
-        includedFolders: _settings.includedFolders,
-        excludedFolders: _settings.excludedFolders,
-      ),
-    );
-    if (result.status == MediaLibraryScanStatus.completed) {
-      result = await _fingerprintLyricScan(result);
-      final restoredPosition = _portableRestorePending ? _position : null;
-      _stopPlayback();
-      if (restoredPosition != null) _position = restoredPosition;
+    try {
+      var result = await _mediaLibraryRepository.scan(
+        MediaLibraryScanFilter(
+          minimumAudioDuration: _settings.minimumAudioDuration,
+          includedFolders: _settings.includedFolders,
+          excludedFolders: _settings.excludedFolders,
+        ),
+      );
+      if (result.status == MediaLibraryScanStatus.completed) {
+        result = await _fingerprintLyricScan(result);
+        // 停止原生播放，但保留扫描前的进度，避免内部清零被当作新的续播点。
+        final positionBefore = _position;
+        _stopPlayback();
+        _position = positionBefore;
+      }
+      final playlistsRemapped = _applyScanResult(
+        result,
+        emptyCompletedMessage: '没有找到或导入符合条件的本地媒体。',
+      );
+      if (result.status == MediaLibraryScanStatus.completed) {
+        // 成功扫描后封面可能变化，清掉旧缓存；取消、拒权或失败不碰现有缓存与状态。
+        unawaited(
+            clearArtworkCache(disk: true).then((_) => refreshMissingArtwork()));
+        _saveState(partitions: <AppStoragePartition>{
+          AppStoragePartition.session,
+          AppStoragePartition.library,
+          if (playlistsRemapped) AppStoragePartition.playlists,
+        });
+      }
+    } catch (error) {
+      _lastScanStatus = MediaLibraryScanStatus.failed;
+      _libraryStatusMessage =
+          '媒体库扫描失败：${error is PlatformException ? error.message ?? error.code : error}';
+      _mediaScanStatusMessage = _libraryStatusMessage;
+    } finally {
+      _isScanningLibrary = false;
+      if (!_disposed) _notify();
     }
-    _applyScanResult(
-      result,
-      emptyCompletedMessage: '没有找到或导入符合条件的本地媒体。',
-    );
-    // 重新扫描后封面可能与旧缓存不一致，清掉内存与磁盘缓存避免长期显示旧图。
-    unawaited(
-        clearArtworkCache(disk: true).then((_) => refreshMissingArtwork()));
-    _isScanningLibrary = false;
-    _saveState(
-      partitions: const <AppStoragePartition>{
-        AppStoragePartition.session,
-        AppStoragePartition.library,
-      },
-    );
-    _notify();
   }
 
   Future<void> addMediaSources() => _addMediaSources();
@@ -403,6 +429,7 @@ extension MediaLibraryState on LumioAppState {
   Future<void> _addMediaSources({bool videos = false}) async {
     final fileImport = _platformCapabilities.supportsFileImport;
     if ((!fileImport && !_platformCapabilities.supportsFolderPicker) ||
+        restoreBusy.value ||
         _isUpdatingMediaSources ||
         _isDeletingSongFile ||
         _isScanningLibrary ||
@@ -434,7 +461,7 @@ extension MediaLibraryState on LumioAppState {
   }
 
   Future<void> removeMediaSource(MediaSource source) async {
-    if (_isUpdatingMediaSources || _isDeletingSongFile) {
+    if (_isUpdatingMediaSources || _isDeletingSongFile || restoreBusy.value) {
       return;
     }
     _isUpdatingMediaSources = true;
@@ -453,7 +480,7 @@ extension MediaLibraryState on LumioAppState {
   }
 
   Future<void> cancelMediaLibraryScan() async {
-    if (!_isScanningLibrary) {
+    if (!_isScanningLibrary || !_platformCapabilities.supportsScanCancel) {
       return;
     }
     await _mediaLibraryRepository.cancelScan();
@@ -506,6 +533,12 @@ extension MediaLibraryState on LumioAppState {
   Future<MediaFileOperationResult> _performFileOperation(
     MediaFileOperationRequest request,
   ) async {
+    if (restoreBusy.value) {
+      return const MediaFileOperationResult(
+        status: MediaFileOperationStatus.failed,
+        message: '正在恢复备份，请稍后再操作文件。',
+      );
+    }
     if (_isDeletingSongFile) {
       return const MediaFileOperationResult(
         status: MediaFileOperationStatus.failed,
@@ -526,7 +559,7 @@ extension MediaLibraryState on LumioAppState {
   }
 
   void _handleExternalMediaOpened(List<MediaItem> items, String message) {
-    if (_disposed) return;
+    if (_disposed || restoreBusy.value) return;
     if (items.isEmpty) {
       _libraryStatusMessage = message;
       _notify();
@@ -601,10 +634,11 @@ extension MediaLibraryState on LumioAppState {
         .toList(growable: false);
   }
 
-  void _applyScanResult(
+  bool _applyScanResult(
     MediaLibraryScanResult result, {
     required String emptyCompletedMessage,
   }) {
+    var playlistsRemapped = false;
     _lastScanStatus = result.status;
     switch (result.status) {
       case MediaLibraryScanStatus.completed:
@@ -619,6 +653,14 @@ extension MediaLibraryState on LumioAppState {
         final previousPaths = _audioItems.map((item) => item.path).toSet();
         final restoring = _portableRestorePending;
         final scanned = result.audioItems.followedBy(result.videoItems);
+        final scannedAudio = result.partial ||
+                result.authoritativeKinds.contains(MediaKind.audio)
+            ? result.audioItems
+            : const <MediaItem>[];
+        final scannedVideo = result.partial ||
+                result.authoritativeKinds.contains(MediaKind.video)
+            ? result.videoItems
+            : const <MediaItem>[];
         final scannedPaths =
             restoring ? scanned.map((e) => e.path).toSet() : <String>{};
         Iterable<MediaItem> retainMissing(List<MediaItem> items) => items
@@ -635,41 +677,80 @@ extension MediaLibraryState on LumioAppState {
             restoring ? retainMissing(_audioItems).toList() : <MediaItem>[];
         final retainedVideo =
             restoring ? retainMissing(_videoItems).toList() : <MediaItem>[];
-        final previousByPath = {
-          for (final item in _audioItems.followedBy(_videoItems))
-            item.path: item,
-        };
+        final previousByPath = <String, MediaItem>{};
+        final duplicatePreviousPaths = <String>{};
+        for (final item in _audioItems.followedBy(_videoItems)) {
+          if (previousByPath.containsKey(item.path)) {
+            duplicatePreviousPaths.add(item.path);
+          } else {
+            previousByPath[item.path] = item;
+          }
+        }
+        // 同一路径对应多个旧记录时无法判断身份，不做猜测性重映射。
+        for (final path in duplicatePreviousPaths) {
+          previousByPath.remove(path);
+        }
         if (restoring) {
           _remapPortableReferences(scanned, previousByPath);
-        } else if (_resumePositions.isNotEmpty) {
-          _remapResumePositions({
-            for (final item in scanned)
-              if (previousByPath[item.path] case final previous?
-                  when previous.id != item.id &&
-                      previous.kind == item.kind &&
-                      _resumePositions.containsKey(previous.id))
-                previous.id: item.id,
-          });
+        } else {
+          final remapped = _remapPortableReferences(
+            scannedAudio.followedBy(scannedVideo),
+            previousByPath,
+            persistPlaylists: false,
+          );
+          playlistsRemapped = remapped;
         }
         final restoredCurrentId = _currentItem?.id;
-        _libraryStore.replaceAudio(visibleMediaItems(
-          [
-            ..._mergePersistedMediaMetadata(result.audioItems, previousByPath),
-            ...retainedAudio,
-            ..._receivedMedia.values
-                .where((item) => item.kind == MediaKind.audio)
-          ],
-          _hiddenMediaIds,
+        final existingAudio = _audioItems;
+        final existingVideo = _videoItems;
+        List<MediaItem> scanItems(
+          MediaKind kind,
+          List<MediaItem> scannedItems,
+          List<MediaItem> existing,
+          List<MediaItem> retained,
+        ) {
+          final applies =
+              result.partial || result.authoritativeKinds.contains(kind);
+          if (!restoring && !applies) {
+            return visibleMediaItems(
+                List<MediaItem>.of(existing), _hiddenMediaIds);
+          }
+          final mergedScanned =
+              _mergePersistedMediaMetadata(scannedItems, previousByPath)
+                  .toList();
+          if (restoring) {
+            return visibleMediaItems([
+              ...mergedScanned,
+              ...retained,
+              ..._receivedMedia.values.where((item) => item.kind == kind),
+            ], _hiddenMediaIds);
+          }
+          if (result.partial) {
+            return visibleMediaItems(
+              _mergePartialScanItems(mergedScanned, existing),
+              _hiddenMediaIds,
+            );
+          }
+          return visibleMediaItems([
+            ...mergedScanned,
+            ..._receivedMedia.values.where((item) => item.kind == kind),
+          ], _hiddenMediaIds);
+        }
+        _libraryStore.replaceAudio(scanItems(
+          MediaKind.audio,
+          result.audioItems,
+          existingAudio,
+          retainedAudio,
         ));
-        _libraryStore.replaceVideo(visibleMediaItems(
-          [
-            ..._mergePersistedMediaMetadata(result.videoItems, previousByPath),
-            ...retainedVideo,
-            ..._receivedMedia.values
-                .where((item) => item.kind == MediaKind.video)
-          ],
-          _hiddenMediaIds,
+        _libraryStore.replaceVideo(scanItems(
+          MediaKind.video,
+          result.videoItems,
+          existingVideo,
+          retainedVideo,
         ));
+        _playbackHistoryIds = _playbackHistoryIds
+            .where((id) => _findItem(id) != null)
+            .toList(growable: false);
         if (_resumePositions.isNotEmpty) {
           final index = _mediaById;
           _resumePositions.removeWhere((id, _) => !index.containsKey(id));
@@ -679,18 +760,22 @@ extension MediaLibraryState on LumioAppState {
                 .map((item) => item.path)
                 .toSet()
                 .difference(previousPaths));
-        _currentItem = _audioItems.isNotEmpty
+        final fallbackCurrent = _audioItems.isNotEmpty
             ? _audioItems.first
             : _videoItems.isNotEmpty
                 ? _videoItems.first
                 : null;
         if (restoring) {
           _currentItem = restoredCurrentId == null
-              ? _currentItem
+              ? fallbackCurrent
               : _findItem(restoredCurrentId);
           _playbackNeedsReload = true;
           _portableRestorePending =
               retainedAudio.isNotEmpty || retainedVideo.isNotEmpty;
+        } else {
+          _currentItem = restoredCurrentId == null
+              ? fallbackCurrent
+              : (_findItem(restoredCurrentId) ?? fallbackCurrent);
         }
         if (_currentItem?.id != restoredCurrentId) {
           final current = _currentItem;
@@ -710,6 +795,18 @@ extension MediaLibraryState on LumioAppState {
         }
         if (matchedLyrics > 0)
           _libraryStatusMessage += ' 已自动关联 $matchedLyrics 首歌词包歌词。';
+        final missingKinds = <String>[
+          if (!result.partial &&
+              !result.authoritativeKinds.contains(MediaKind.audio))
+            '音频',
+          if (!result.partial &&
+              !result.authoritativeKinds.contains(MediaKind.video))
+            '视频',
+        ];
+        if (missingKinds.isNotEmpty) {
+          _libraryStatusMessage +=
+              ' 未授权读取${missingKinds.join('、')}，已有内容保持不变；请在系统设置中允许媒体权限后重新扫描。';
+        }
         if (_portableRestorePending)
           _libraryStatusMessage +=
               ' 仍有 ${retainedAudio.length + retainedVideo.length} 个备份媒体未重新授权或找到，已保留其歌词、歌单和播放记录。';
@@ -723,6 +820,7 @@ extension MediaLibraryState on LumioAppState {
         _libraryStatusMessage = result.message;
     }
     _mediaScanStatusMessage = _libraryStatusMessage;
+    return playlistsRemapped;
   }
 
   Iterable<MediaItem> _mergePersistedMediaMetadata(
@@ -776,6 +874,46 @@ extension MediaLibraryState on LumioAppState {
 
   String? get coverStatus => _coverStatus;
 
+  /// 只保留本次选中的记录并更新已存在的同路径媒体；其余旧记录原样保留。
+  /// 扫描结果中同一路径出现多个新记录时不做路径替换，避免把歌单指向错的副本。
+  List<MediaItem> _mergePartialScanItems(
+    List<MediaItem> scanned,
+    List<MediaItem> existing,
+  ) {
+    final scannedById = <String, MediaItem>{
+      for (final item in scanned) item.id: item,
+    };
+    final scannedByPath = <String, MediaItem>{};
+    final ambiguousPaths = <String>{};
+    for (final item in scanned) {
+      if (scannedByPath.containsKey(item.path)) {
+        ambiguousPaths.add(item.path);
+      } else {
+        scannedByPath[item.path] = item;
+      }
+    }
+    final merged = <MediaItem>[];
+    final usedScannedIds = <String>{};
+    for (final old in existing) {
+      final replacement = scannedById[old.id] ??
+          (ambiguousPaths.contains(old.path) ? null : scannedByPath[old.path]);
+      if (replacement != null) {
+        merged.add(replacement);
+        usedScannedIds.add(replacement.id);
+      } else {
+        merged.add(old);
+      }
+    }
+    for (final item in scanned) {
+      if (usedScannedIds.contains(item.id)) continue;
+      if (merged.any((old) => old.id == item.id || old.path == item.path)) {
+        continue;
+      }
+      merged.add(item);
+    }
+    return merged;
+  }
+
   Future<void> refreshMissingArtwork() async {
     final revision = ++_coverRevision;
     _coverStatus = null;
@@ -800,8 +938,20 @@ extension MediaLibraryState on LumioAppState {
         repo is! FileOnlineEnhancementRepository ||
         _audioItems.isEmpty) return;
     var added = 0, missing = 0, checked = 0, albums = 0;
+    var dirtyArtwork = 0;
+    void flushArtworkSaves() {
+      if (dirtyArtwork == 0) return;
+      dirtyArtwork = 0;
+      _scheduleSave(
+        partitions: const <AppStoragePartition>{AppStoragePartition.library},
+      );
+    }
+
     for (final item in tracks) {
-      if (!active()) return;
+      if (!active()) {
+        flushArtworkSaves();
+        return;
+      }
       checked++;
       try {
         final key = artworkCacheKeyFor(
@@ -811,7 +961,10 @@ extension MediaLibraryState on LumioAppState {
         await artworkColorFor(key);
         if (!_settings.autoArtwork) continue;
         final local = await artworkCache.load(key);
-        if (!active()) return;
+        if (!active()) {
+          flushArtworkSaves();
+          return;
+        }
         final needsCover = local == null || local.isEmpty;
         final needsAlbum = missingAlbum(item.album);
         final needsArtist = missingArtist(item.artist);
@@ -826,7 +979,10 @@ extension MediaLibraryState on LumioAppState {
             advise: _settings.aiConfigured
                 ? (choices) => _selectAlbum(item, choices)
                 : null);
-        if (!active()) return;
+        if (!active()) {
+          flushArtworkSaves();
+          return;
+        }
         final current = _findItem(item.id);
         if (match == null ||
             current == null ||
@@ -843,7 +999,8 @@ extension MediaLibraryState on LumioAppState {
             artworkPath: match.path));
         if (match.path != null) added++;
         if (needsAlbum) albums++;
-        _saveState(partitions: const {AppStoragePartition.library});
+        dirtyArtwork++;
+        if (dirtyArtwork >= 8) flushArtworkSaves();
         _notify();
         if (match.path != null)
           await artworkColorFor(artworkCacheKeyFor(
@@ -852,6 +1009,7 @@ extension MediaLibraryState on LumioAppState {
         // 单曲文件或网络异常不阻断其余曲目。
       }
     }
+    flushArtworkSaves();
     if (report && active() && _settings.autoArtwork) {
       _coverStatus =
           '检查 ${tracks.length} 首，补全 $albums 个专辑名、$added 张封面，仍有 ${missing - added} 首缺图';
