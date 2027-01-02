@@ -16,6 +16,10 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
   private static let pageHosts: Set<String> = ["pan.quark.cn", "uop.quark.cn", "account.quark.cn"]
   fileprivate static let audioExtensions: Set<String> = ["mp3", "flac", "m4a", "aac", "wav", "ogg", "opus", "aiff", "alac"]
   fileprivate static let maxBytes: Int64 = 256 * 1024 * 1024
+  #if os(iOS)
+  private static let mobileUserAgent =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+  #endif
   private var webView: WKWebView?
   private var songPage: URL?
   private var result: FlutterResult?
@@ -27,6 +31,9 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
   private var clicked = false
   private var preparingSong = false
   private var attemptedLogin = false
+  private var mobileLogin = false
+  private var mobileLoginStartedAt: TimeInterval = 0
+  private var sourceURL: URL?
   private var signedDownloadStarted = false
   private var returnedToShare = false
   #if os(iOS)
@@ -79,6 +86,14 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     url.scheme == "https" && url.user == nil && url.port == nil && pageHosts.contains(url.host ?? "")
   }
 
+  private static func trustedLoginPage(_ url: URL) -> Bool {
+    guard url.scheme == "https", url.user == nil, url.port == nil, let host = url.host else {
+      return false
+    }
+    return host == "quark.cn" || host.hasSuffix(".quark.cn") ||
+      host == "uc.cn" || host.hasSuffix(".uc.cn")
+  }
+
   private static func isShare(_ url: URL) -> Bool {
     url.host == "pan.quark.cn" && trustedPage(url) &&
       url.path.range(of: sharePath, options: .regularExpression) != nil
@@ -115,6 +130,7 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     let frame = NSRect(x: 0, y: 0, width: 860, height: 650)
     #endif
     let web = WKWebView(frame: frame, configuration: configuration)
+    sourceURL = url
     web.navigationDelegate = self
     web.uiDelegate = self
     if songPage != nil {
@@ -173,14 +189,24 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
       inspectSong(web, script: script, path: path)
       return
     }
-    guard Self.trustedPage(current) else { return }
+    guard Self.trustedPage(current) || (mobileLogin && Self.trustedLoginPage(current)) else { return }
     evaluating = true
     // The validated path contains only slashes and ASCII alphanumerics.
     web.evaluateJavaScript("\(script)('\(path)', \(!clicked))") { [weak self, weak web] status, _ in
       guard let self, let web, self.webView === web else { return }
       self.evaluating = false
       guard self.downloadHandler == nil else { return }
-      switch status as? String {
+      let loginResult = status as? String
+      let mobileLoginLoadingTimedOut = loginResult == "loading"
+        && Self.isShare(current)
+        && ProcessInfo.processInfo.systemUptime - self.mobileLoginStartedAt >= 4
+      if self.mobileLogin, self.panel != nil, let loginResult,
+         loginResult != "login",
+         loginResult != "loading" || mobileLoginLoadingTimedOut {
+        self.exitMobileLoginAndReload(web, url: url)
+        return
+      }
+      switch loginResult {
       case "login": self.showLogin(web)
       case "clicked":
         self.clicked = true
@@ -262,13 +288,19 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     }
     let controller = UIViewController()
     controller.view = web
-    controller.title = "登录后继续下载"
+    controller.title = "登录后继续下载（手机号登录）"
     controller.navigationItem.rightBarButtonItem = UIBarButtonItem(
       barButtonSystemItem: .close, target: self, action: #selector(close)
     )
     let navigation = UINavigationController(rootViewController: controller)
     navigation.modalPresentationStyle = .fullScreen
     panel = navigation
+    mobileLogin = true
+    mobileLoginStartedAt = ProcessInfo.processInfo.systemUptime
+    web.customUserAgent = Self.mobileUserAgent
+    if let sourceURL {
+      web.load(URLRequest(url: sourceURL))
+    }
     presenter.present(navigation, animated: true)
     #else
     let window = NSWindow(
@@ -286,6 +318,18 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     attemptedLogin = true
     clicked = false
     waitFor(300)
+  }
+
+  private func exitMobileLoginAndReload(_ web: WKWebView, url: URL) {
+    guard mobileLogin else { return }
+    mobileLogin = false
+    web.customUserAgent = nil
+    clicked = false
+    signedDownloadStarted = false
+    preparingSong = false
+    returnedToShare = false
+    waitFor(25)
+    web.load(URLRequest(url: url))
   }
 
   #if os(iOS)
@@ -345,38 +389,47 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     }
     webView = nil
     songPage = nil
+    mobileLogin = false
+    sourceURL = nil
     hideLogin()
     reply(value)
   }
 
   public func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-    if songPage == nil, let url = action.request.url, Self.trustedPage(url) { webView.load(action.request) }
+    if songPage == nil,
+       let url = action.request.url,
+       Self.trustedPage(url) || (mobileLogin && Self.trustedLoginPage(url)) {
+      webView.load(action.request)
+    }
     return nil
   }
 
   public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+               preferences: WKWebpagePreferences,
+               decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
+    preferences.preferredContentMode = mobileLogin ? .mobile : .desktop
     if action.targetFrame?.isMainFrame == false {
-      decisionHandler(action.request.url?.scheme == "https" ? .allow : .cancel)
+      decisionHandler(action.request.url?.scheme == "https" ? .allow : .cancel, preferences)
       return
     }
     if let songPage {
-      decisionHandler(action.request.url == songPage ? .allow : .cancel)
+      decisionHandler(action.request.url == songPage ? .allow : .cancel, preferences)
       return
     }
-    if let url = action.request.url, Self.trustedPage(url) {
+    if let url = action.request.url,
+       Self.trustedPage(url) || (mobileLogin && Self.trustedLoginPage(url)) {
       if #available(iOS 14.5, macOS 11.3, *), action.shouldPerformDownload {
-        decisionHandler(.download)
+        decisionHandler(.download, preferences)
       } else {
-        decisionHandler(.allow)
+        decisionHandler(.allow, preferences)
       }
     } else if #available(iOS 14.5, macOS 11.3, *),
               let url = action.request.url, DownloadedAudio.trustedFile(url),
               action.shouldPerformDownload || Self.audioExtensions.contains(url.pathExtension.lowercased()) {
-      decisionHandler(.download)
+      decisionHandler(.download, preferences)
     } else {
-      decisionHandler(.cancel)
+      decisionHandler(.cancel, preferences)
     }
   }
 

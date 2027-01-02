@@ -6,7 +6,7 @@
 
 - [`showMusicDownloader`](lib/music_downloader.dart) 供搜索页和歌曲详情页调用，通过回调把音频文件和歌词交给音乐库保存。详情页只传歌词回调。
 - [`GequbaoCatalog`](lib/src/gequbao_catalog.dart) 按[歌曲宝扩展](gequbao-quark-extension/links.js)的规则读取歌曲详情页的 MP3 下载按钮，支持直连夸克分享和 `/dp/` 编码链接。页面需动态准备链接时，[下载脚本](assets/song_download.js)在后台触发下载并等待直链通道开放。歌词单独读取 `#content-lrc`。
-- Android、iOS 和 macOS 仅接受经来源校验的 MP3 直链。夸克分享复用应用内会话并自动选择唯一的 MP3；站点用脚本触发下载时，页面脚本改为读出站点签发的下载地址，由应用直接抓取，绕过 WebKit 对无用户手势下载的拦截。要求登录时才显示网页，登录后继续下载。音频经校验后入库，导入结束后清理临时文件。
+- Android、iOS 和 macOS 仅接受经来源校验的 MP3 直链。夸克分享复用应用内会话并自动选择唯一的 MP3；站点用脚本触发下载时，页面脚本改为读出站点签发的下载地址，由应用直接抓取，绕过 WebKit 对无用户手势下载的拦截。要求登录时才显示网页：Android/iOS 会切换到手机版页面，让用户在手机浏览器内用手机号/短信等方式登录，成功后切回桌面页面继续下载；macOS 继续使用桌面扫码登录。音频经校验后入库，导入结束后清理临时文件。
 - 歌曲宝取不到可用文件时，[`MyFreeMp3Catalog`](lib/src/myfreemp3_catalog.dart) 按歌名、歌手和版本标记在同一曲库中再找一次，命中后仍走夸克分享下载；应用内不比对时长。
 - Flutter 端使用 Dart 和原生 WebView，不依赖 Python、Go、Ego 浏览器或 `ffprobe`。下面的构建和调用说明适用于独立工具。
 

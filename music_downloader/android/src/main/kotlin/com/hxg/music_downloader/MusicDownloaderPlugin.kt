@@ -129,11 +129,27 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
         private var signedDownloadStarted = false
         private var preparingSong = false
         private var attemptedLogin = false
+        private var mobileLoginMode = false
+        private var mobileLoginStartedAt = 0L
+        private var mobileUserAgent = ""
+        private var desktopUserAgent = ""
         private var returnedToShare = false
         private var downloading = false
         private var deadline = 0L
 
-        private fun trustedSessionPage(page: Uri): Boolean = if (direct) page == url else trustedPage(page)
+        private fun trustedLoginPage(page: Uri): Boolean {
+            if (page.scheme != "https" || page.userInfo != null || page.port != -1) return false
+            val host = page.host.orEmpty()
+            return host == "quark.cn" || host.endsWith(".quark.cn") ||
+                host == "uc.cn" || host.endsWith(".uc.cn")
+        }
+
+        private fun trustedSessionPage(page: Uri): Boolean =
+            if (direct) {
+                page == url
+            } else {
+                trustedPage(page) || (mobileLoginMode && trustedLoginPage(page))
+            }
 
         fun start() {
             if (direct) {
@@ -156,9 +172,11 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
                 domStorageEnabled = true
                 allowFileAccess = false
                 allowContentAccess = false
-                userAgentString = userAgentString
+                mobileUserAgent = userAgentString
+                desktopUserAgent = mobileUserAgent
                     .replace(Regex("\\(Linux; Android[^)]*\\)"), "(X11; Linux x86_64)")
                     .replace(" Version/4.0", "").replace(" Mobile", "")
+                userAgentString = desktopUserAgent
             }
             web.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
@@ -217,6 +235,22 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
                 if (cancelled.get() || downloading) return@evaluateJavascript
                 if (direct) {
                     if (web.url == url.toString()) inspectSong(status)
+                    return@evaluateJavascript
+                }
+                val mobileSharePage = web.url?.let { current ->
+                    val parsed = Uri.parse(current)
+                    parsed.host == "pan.quark.cn" &&
+                        parsed.path.orEmpty().trimEnd('/') == url.path.orEmpty().trimEnd('/')
+                } == true
+                val mobileLoginLoadingTimedOut = status == "\"loading\"" &&
+                    mobileSharePage &&
+                    SystemClock.elapsedRealtime() - mobileLoginStartedAt >= 4_000
+                if (mobileLoginMode &&
+                    dialog != null &&
+                    status != null &&
+                    status != "\"login\"" &&
+                    (status != "\"loading\"" || mobileLoginLoadingTimedOut)) {
+                    exitMobileLoginAndReload()
                     return@evaluateJavascript
                 }
                 when (status) {
@@ -278,8 +312,12 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
             attemptedLogin = true
             clicked = false
             waitFor(300_000)
+            mobileLoginMode = true
+            mobileLoginStartedAt = SystemClock.elapsedRealtime()
+            web.settings.userAgentString = mobileUserAgent
+            web.loadUrl(url.toString())
             dialog = AlertDialog.Builder(activity)
-                .setTitle("登录后继续下载")
+                .setTitle("登录后继续下载（手机号登录）")
                 .setView(web)
                 .setNegativeButton("关闭", null)
                 .create().also {
@@ -296,6 +334,18 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
             (web.parent as? ViewGroup)?.removeView(web)
             panel.dismiss()
             layoutOffscreen()
+        }
+
+        private fun exitMobileLoginAndReload() {
+            if (!mobileLoginMode) return
+            mobileLoginMode = false
+            web.settings.userAgentString = desktopUserAgent
+            clicked = false
+            signedDownloadStarted = false
+            preparingSong = false
+            returnedToShare = false
+            waitFor(25_000)
+            web.loadUrl(url.toString())
         }
 
         private fun beginDownload(source: String, agent: String, disposition: String?, mime: String?, length: Long) {
