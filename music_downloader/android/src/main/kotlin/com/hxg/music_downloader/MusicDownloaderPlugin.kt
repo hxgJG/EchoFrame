@@ -1,7 +1,7 @@
 package com.hxg.music_downloader
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -10,6 +10,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.view.Gravity
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebResourceRequest
@@ -17,6 +19,9 @@ import android.webkit.WebResourceError
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -123,14 +128,13 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
         private val quotedPath = JSONObject.quote(url.path.orEmpty().trimEnd('/'))
         private val cancelled = AtomicBoolean(false)
         private val probe = Runnable { inspectPage() }
-        private var dialog: AlertDialog? = null
+        private var dialog: Dialog? = null
         private var evaluating = false
         private var clicked = false
         private var signedDownloadStarted = false
         private var preparingSong = false
         private var attemptedLogin = false
         private var mobileLoginMode = false
-        private var mobileLoginStartedAt = 0L
         private var mobileUserAgent = ""
         private var desktopUserAgent = ""
         private var returnedToShare = false
@@ -228,6 +232,7 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
             }
             main.postDelayed(probe, 500)
             if (downloading || evaluating || web.url?.let { trustedSessionPage(Uri.parse(it)) } != true) return
+            if (mobileLoginMode && dialog != null) return
             val mayClick = if (direct) !preparingSong else !clicked
             evaluating = true
             web.evaluateJavascript("$script($quotedPath, $mayClick)") { status ->
@@ -235,22 +240,6 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
                 if (cancelled.get() || downloading) return@evaluateJavascript
                 if (direct) {
                     if (web.url == url.toString()) inspectSong(status)
-                    return@evaluateJavascript
-                }
-                val mobileSharePage = web.url?.let { current ->
-                    val parsed = Uri.parse(current)
-                    parsed.host == "pan.quark.cn" &&
-                        parsed.path.orEmpty().trimEnd('/') == url.path.orEmpty().trimEnd('/')
-                } == true
-                val mobileLoginLoadingTimedOut = status == "\"loading\"" &&
-                    mobileSharePage &&
-                    SystemClock.elapsedRealtime() - mobileLoginStartedAt >= 4_000
-                if (mobileLoginMode &&
-                    dialog != null &&
-                    status != null &&
-                    status != "\"login\"" &&
-                    (status != "\"loading\"" || mobileLoginLoadingTimedOut)) {
-                    exitMobileLoginAndReload()
                     return@evaluateJavascript
                 }
                 when (status) {
@@ -311,20 +300,69 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
             }
             attemptedLogin = true
             clicked = false
-            waitFor(300_000)
+            waitFor(900_000)
             mobileLoginMode = true
-            mobileLoginStartedAt = SystemClock.elapsedRealtime()
             web.settings.userAgentString = mobileUserAgent
             web.loadUrl(url.toString())
-            dialog = AlertDialog.Builder(activity)
-                .setTitle("登录后继续下载（手机号登录）")
-                .setView(web)
-                .setNegativeButton("关闭", null)
-                .create().also {
-                    it.setOnDismissListener { finish() }
-                    it.show()
-                    it.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                }
+            val density = activity.resources.displayMetrics.density
+            val root = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(android.graphics.Color.WHITE)
+            }
+            val bar = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(
+                    (12 * density).toInt(),
+                    (6 * density).toInt(),
+                    (4 * density).toInt(),
+                    (6 * density).toInt(),
+                )
+            }
+            val title = TextView(activity).apply {
+                text = "登录夸克网盘"
+                textSize = 16f
+                isSingleLine = true
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val continueButton = Button(activity).apply {
+                text = "已登录，继续"
+                setOnClickListener { exitMobileLoginAndReload() }
+            }
+            val closeButton = Button(activity).apply {
+                text = "关闭"
+                setOnClickListener { finish() }
+            }
+            bar.addView(title)
+            bar.addView(continueButton)
+            bar.addView(closeButton)
+            root.addView(bar, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+            web.isFocusable = true
+            web.isFocusableInTouchMode = true
+            (web.parent as? ViewGroup)?.removeView(web)
+            root.addView(web, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            ))
+            val panel = Dialog(activity, android.R.style.Theme_DeviceDefault_Light_NoActionBar)
+            panel.setContentView(root, ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ))
+            panel.setCanceledOnTouchOutside(false)
+            panel.setOnDismissListener { finish() }
+            panel.show()
+            panel.window?.apply {
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                setGravity(Gravity.FILL)
+                setBackgroundDrawableResource(android.R.color.white)
+                setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            }
+            dialog = panel
         }
 
         private fun hideLogin() {

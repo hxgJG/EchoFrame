@@ -32,7 +32,6 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
   private var preparingSong = false
   private var attemptedLogin = false
   private var mobileLogin = false
-  private var mobileLoginStartedAt: TimeInterval = 0
   private var sourceURL: URL?
   private var signedDownloadStarted = false
   private var returnedToShare = false
@@ -190,6 +189,7 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
       return
     }
     guard Self.trustedPage(current) || (mobileLogin && Self.trustedLoginPage(current)) else { return }
+    if mobileLogin, panel != nil { return }
     evaluating = true
     // The validated path contains only slashes and ASCII alphanumerics.
     web.evaluateJavaScript("\(script)('\(path)', \(!clicked))") { [weak self, weak web] status, _ in
@@ -197,15 +197,6 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
       self.evaluating = false
       guard self.downloadHandler == nil else { return }
       let loginResult = status as? String
-      let mobileLoginLoadingTimedOut = loginResult == "loading"
-        && Self.isShare(current)
-        && ProcessInfo.processInfo.systemUptime - self.mobileLoginStartedAt >= 4
-      if self.mobileLogin, self.panel != nil, let loginResult,
-         loginResult != "login",
-         loginResult != "loading" || mobileLoginLoadingTimedOut {
-        self.exitMobileLoginAndReload(web, url: url)
-        return
-      }
       switch loginResult {
       case "login": self.showLogin(web)
       case "clicked":
@@ -288,15 +279,18 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     }
     let controller = UIViewController()
     controller.view = web
+    web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     controller.title = "登录后继续下载（手机号登录）"
-    controller.navigationItem.rightBarButtonItem = UIBarButtonItem(
+    controller.navigationItem.leftBarButtonItem = UIBarButtonItem(
       barButtonSystemItem: .close, target: self, action: #selector(close)
+    )
+    controller.navigationItem.rightBarButtonItem = UIBarButtonItem(
+      title: "已登录，继续", style: .done, target: self, action: #selector(continueAfterLogin)
     )
     let navigation = UINavigationController(rootViewController: controller)
     navigation.modalPresentationStyle = .fullScreen
     panel = navigation
     mobileLogin = true
-    mobileLoginStartedAt = ProcessInfo.processInfo.systemUptime
     web.customUserAgent = Self.mobileUserAgent
     if let sourceURL {
       web.load(URLRequest(url: sourceURL))
@@ -317,7 +311,12 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     #endif
     attemptedLogin = true
     clicked = false
-    waitFor(300)
+    waitFor(900)
+  }
+
+  @objc private func continueAfterLogin() {
+    guard mobileLogin, let web = webView, let sourceURL else { return }
+    exitMobileLoginAndReload(web, url: sourceURL)
   }
 
   private func exitMobileLoginAndReload(_ web: WKWebView, url: URL) {
