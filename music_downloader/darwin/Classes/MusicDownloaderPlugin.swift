@@ -481,6 +481,45 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     downloadHandler = handler
     download.delegate = handler
   }
+
+  fileprivate static func audioBitrate(_ file: URL) -> Int? {
+    var handle: AudioFileID?
+    guard AudioFileOpenURL(file as CFURL, .readPermission, 0, &handle) == noErr,
+          let handle else { return nil }
+    defer { AudioFileClose(handle) }
+    var bitrate: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    guard AudioFileGetProperty(handle, kAudioFilePropertyBitRate, &size, &bitrate) == noErr,
+          bitrate > 0 else { return nil }
+    return Int(bitrate)
+  }
+
+  private static func probeAudio(_ file: URL, completion: @escaping ([String: Any]?) -> Void) {
+    let asset = AVURLAsset(url: file)
+    asset.loadValuesAsynchronously(forKeys: ["tracks", "duration"]) {
+      let bitrate = audioBitrate(file)
+      DispatchQueue.main.async {
+        let duration = asset.duration.seconds
+        let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        guard size > 0, Int64(size) <= maxBytes, duration.isFinite, duration > 0,
+              duration < Double(Int64.max) / 1000,
+              !asset.tracks(withMediaType: .audio).isEmpty,
+              asset.tracks(withMediaType: .video).isEmpty else {
+          completion(nil)
+          return
+        }
+        var metadata: [String: Any] = [
+          "path": file.path,
+          "extension": file.pathExtension,
+          "durationMs": Int64(duration * 1000),
+        ]
+        if let bitrate {
+          metadata["bitrateBps"] = bitrate
+        }
+        completion(metadata)
+      }
+    }
+  }
 }
 
 #if os(macOS)
@@ -554,7 +593,7 @@ private final class DownloadedAudio: NSObject, WKDownloadDelegate {
     guard let file = destination, !done else { return }
     let asset = AVURLAsset(url: file)
     asset.loadValuesAsynchronously(forKeys: ["tracks", "duration"]) { [weak self] in
-      let bitrate = Self.audioBitrate(file)
+      let bitrate = MusicDownloaderPlugin.audioBitrate(file)
       DispatchQueue.main.async {
         guard let self, !self.done else { return }
         let duration = asset.duration.seconds
@@ -569,45 +608,6 @@ private final class DownloadedAudio: NSObject, WKDownloadDelegate {
                                        "durationMs": Int64(duration * 1000)]
         if let bitrate { metadata["bitrateBps"] = bitrate }
         self.finish(metadata, cancelDownload: false)
-      }
-    }
-  }
-
-  private static func audioBitrate(_ file: URL) -> Int? {
-    var handle: AudioFileID?
-    guard AudioFileOpenURL(file as CFURL, .readPermission, 0, &handle) == noErr,
-          let handle else { return nil }
-    defer { AudioFileClose(handle) }
-    var bitrate: UInt32 = 0
-    var size = UInt32(MemoryLayout<UInt32>.size)
-    guard AudioFileGetProperty(handle, kAudioFilePropertyBitRate, &size, &bitrate) == noErr,
-          bitrate > 0 else { return nil }
-    return Int(bitrate)
-  }
-
-  private static func probeAudio(_ file: URL, completion: @escaping ([String: Any]?) -> Void) {
-    let asset = AVURLAsset(url: file)
-    asset.loadValuesAsynchronously(forKeys: ["tracks", "duration"]) {
-      let bitrate = audioBitrate(file)
-      DispatchQueue.main.async {
-        let duration = asset.duration.seconds
-        let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-        guard size > 0, Int64(size) <= maxBytes, duration.isFinite, duration > 0,
-              duration < Double(Int64.max) / 1000,
-              !asset.tracks(withMediaType: .audio).isEmpty,
-              asset.tracks(withMediaType: .video).isEmpty else {
-          completion(nil)
-          return
-        }
-        var metadata: [String: Any] = [
-          "path": file.path,
-          "extension": file.pathExtension,
-          "durationMs": Int64(duration * 1000),
-        ]
-        if let bitrate {
-          metadata["bitrateBps"] = bitrate
-        }
-        completion(metadata)
       }
     }
   }
