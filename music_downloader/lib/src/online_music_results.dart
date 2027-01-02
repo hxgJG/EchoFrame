@@ -88,8 +88,11 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
   List<GequbaoSong> _songs = const [];
   NeteaseSong? _neteaseSong;
   String? _searchError;
-  String? _downloadStatus;
+  final Map<String, String> _activeDownloads = <String, String>{};
   String? _rewrittenKeyword;
+
+  String _downloadKey(GequbaoSong song, _DownloadKind kind) =>
+      'gequbao:${kind.name}:${song.id}';
 
   bool get _canDownloadSong =>
       (widget.importSong != null || widget.downloadSong != null) &&
@@ -223,14 +226,15 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
       };
 
   Future<void> _download(GequbaoSong song, _DownloadKind kind) async {
-    if (_downloadStatus != null) return;
+    final key = _downloadKey(song, kind);
+    if (_activeDownloads.containsKey(key)) return;
     final isLyrics = kind == _DownloadKind.lyrics;
     final label = isLyrics ? '歌词下载' : '歌曲下载';
     final saveLyrics = widget.saveLyrics;
     final importSong = widget.importSong;
     final allowLowQuality = _allowLowQuality;
-    setState(() =>
-        _downloadStatus = '${isLyrics ? '正在下载歌词' : '正在下载歌曲'} · ${song.title}');
+    setState(() => _activeDownloads[key] =
+        '${isLyrics ? '正在下载歌词' : '正在下载歌曲'} · ${song.title}');
     QuarkDownload? download;
     try {
       final String message;
@@ -249,7 +253,7 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
             gequbaoId: song.id,
           );
         } else {
-          download = await _downloadAudio(song, allowLowQuality);
+          download = await _downloadAudio(song, allowLowQuality, key);
           if (download == null) return;
           message = await importSong!(song, download);
         }
@@ -267,7 +271,8 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
       } on FileSystemException {
         // 临时文件可能已被系统清理。
       }
-      if (mounted) setState(() => _downloadStatus = null);
+      _activeDownloads.remove(key);
+      if (mounted) setState(() {});
     }
   }
 
@@ -279,13 +284,14 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
 
   /// 先取歌曲宝，失败后换 MyFreeMP3；大模型只决定候选与是否继续。
   Future<void> _downloadNetease(NeteaseSong song, _DownloadKind kind) async {
-    if (_downloadStatus != null) return;
+    final key = 'netease:${kind.name}:${song.id}';
+    if (_activeDownloads.containsKey(key)) return;
     final isLyrics = kind == _DownloadKind.lyrics;
     final label = isLyrics ? '歌词下载' : '歌曲下载';
     final saveLyrics = widget.saveLyrics;
     final importSong = widget.importSong;
     final allowLowQuality = _allowLowQuality;
-    setState(() => _downloadStatus =
+    setState(() => _activeDownloads[key] =
         '${isLyrics ? '正在下载歌词' : '正在从网易云下载'} · ${song.title}');
     QuarkDownload? download;
     try {
@@ -326,12 +332,13 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
       } on FileSystemException {
         // 临时文件可能已被系统清理。
       }
-      if (mounted) setState(() => _downloadStatus = null);
+      _activeDownloads.remove(key);
+      if (mounted) setState(() {});
     }
   }
 
   Future<QuarkDownload?> _downloadAudio(
-      GequbaoSong song, bool allowLowQuality) async {
+      GequbaoSong song, bool allowLowQuality, String key) async {
     try {
       return await _downloader.download(
         song.title,
@@ -339,7 +346,7 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
         allowLowQuality: allowLowQuality,
         onStatus: (message) {
           if (!mounted) return;
-          setState(() => _downloadStatus = '$message · ${song.title}');
+          setState(() => _activeDownloads[key] = '$message · ${song.title}');
         },
       );
     } on DownloadCancelled {
@@ -349,8 +356,13 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
 
   @override
   Widget build(BuildContext context) {
-    final status = _downloadStatus;
-    if (widget.keyword.isEmpty && status == null)
+    final active = _activeDownloads.values.toList(growable: false);
+    final statusText = active.isEmpty
+        ? null
+        : active.length == 1
+            ? active.single
+            : '${active.last}（另有 ${active.length - 1} 项）';
+    if (widget.keyword.isEmpty && statusText == null)
       return const SliverToBoxAdapter();
     return SliverMainAxisGroup(
       slivers: [
@@ -383,7 +395,10 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
           SliverToBoxAdapter(
             child: _NeteaseCard(
               song: song,
-              busy: status != null,
+              downloadingSong: _activeDownloads
+                  .containsKey('netease:${_DownloadKind.song.name}:${song.id}'),
+              downloadingLyrics: _activeDownloads.containsKey(
+                  'netease:${_DownloadKind.lyrics.name}:${song.id}'),
               onSong: _canDownloadSong
                   ? () => _downloadNetease(song, _DownloadKind.song)
                   : null,
@@ -399,14 +414,13 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
               subtitle: const Text(
                   '也可保存低于 ${QuarkAccessService.minimumBitrateKbps} kbps 或音质未知的歌曲'),
               value: _allowLowQuality,
-              onChanged: status == null
-                  ? (value) => setState(() => _allowLowQuality = value ?? false)
-                  : null,
+              onChanged: (value) =>
+                  setState(() => _allowLowQuality = value ?? false),
             ),
           ),
-        if (status != null)
+        if (statusText != null)
           SliverToBoxAdapter(
-              child: _OnlineStatus(message: status, loading: true)),
+              child: _OnlineStatus(message: statusText, loading: true)),
         if (_searching)
           const SliverToBoxAdapter(
               child: _OnlineStatus(message: '正在搜索歌曲…', loading: true))
@@ -454,12 +468,12 @@ class _OnlineMusicResultsState extends State<OnlineMusicResults> {
         artist: song.artist.isEmpty ? '未知艺术家' : song.artist,
         grid: grid,
         showSongAction: _canDownloadSong,
-        onSong: _downloadStatus == null
-            ? () => _download(song, _DownloadKind.song)
-            : null,
-        onLyrics: _downloadStatus == null
-            ? () => _download(song, _DownloadKind.lyrics)
-            : null,
+        busySong: _activeDownloads
+            .containsKey(_downloadKey(song, _DownloadKind.song)),
+        busyLyrics: _activeDownloads
+            .containsKey(_downloadKey(song, _DownloadKind.lyrics)),
+        onSong: () => _download(song, _DownloadKind.song),
+        onLyrics: () => _download(song, _DownloadKind.lyrics),
       );
 }
 
@@ -469,6 +483,8 @@ class _SongResult extends StatelessWidget {
     required this.artist,
     required this.grid,
     required this.showSongAction,
+    required this.busySong,
+    required this.busyLyrics,
     required this.onSong,
     required this.onLyrics,
   });
@@ -477,6 +493,8 @@ class _SongResult extends StatelessWidget {
   final String artist;
   final bool grid;
   final bool showSongAction;
+  final bool busySong;
+  final bool busyLyrics;
   final VoidCallback? onSong;
   final VoidCallback? onLyrics;
 
@@ -500,12 +518,20 @@ class _SongResult extends StatelessWidget {
         if (showSongAction)
           IconButton.filledTonal(
               onPressed: onSong,
-              tooltip: '下载歌曲',
-              icon: const Icon(Icons.download_rounded)),
+              tooltip: busySong ? '正在下载歌曲' : '下载歌曲',
+              icon: busySong
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.download_rounded)),
         IconButton(
             onPressed: onLyrics,
-            tooltip: '下载歌词',
-            icon: const Icon(Icons.lyrics_outlined)),
+            tooltip: busyLyrics ? '正在下载歌词' : '下载歌词',
+            icon: busyLyrics
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.lyrics_outlined)),
       ],
     );
     if (!grid) {
@@ -604,13 +630,15 @@ class _RecordPainter extends CustomPainter {
 class _NeteaseCard extends StatelessWidget {
   const _NeteaseCard({
     required this.song,
-    required this.busy,
+    required this.downloadingSong,
+    required this.downloadingLyrics,
     required this.onSong,
     required this.onLyrics,
   });
 
   final NeteaseSong song;
-  final bool busy;
+  final bool downloadingSong;
+  final bool downloadingLyrics;
   final VoidCallback? onSong;
   final VoidCallback onLyrics;
 
@@ -660,13 +688,21 @@ class _NeteaseCard extends StatelessWidget {
               ),
             ),
             IconButton.filledTonal(
-                onPressed: busy ? null : onSong,
-                tooltip: '下载歌曲',
-                icon: const Icon(Icons.download_rounded)),
+                onPressed: downloadingSong ? null : onSong,
+                tooltip: downloadingSong ? '正在下载歌曲' : '下载歌曲',
+                icon: downloadingSong
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.download_rounded)),
             IconButton(
-                onPressed: busy ? null : onLyrics,
-                tooltip: '下载歌词',
-                icon: const Icon(Icons.lyrics_outlined)),
+                onPressed: downloadingLyrics ? null : onLyrics,
+                tooltip: downloadingLyrics ? '正在下载歌词' : '下载歌词',
+                icon: downloadingLyrics
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.lyrics_outlined)),
           ],
         ),
       ),

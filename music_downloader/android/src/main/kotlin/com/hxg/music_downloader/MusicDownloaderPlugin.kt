@@ -2,6 +2,8 @@ package com.hxg.music_downloader
 
 import android.app.Activity
 import android.app.Dialog
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -22,6 +24,7 @@ import android.widget.FrameLayout
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -183,10 +186,13 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
                 userAgentString = desktopUserAgent
             }
             web.webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                    request.isForMainFrame && !trustedSessionPage(request.url)
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    if (launchExternalLogin(request.url)) return true
+                    return request.isForMainFrame && !trustedSessionPage(request.url)
+                }
 
                 override fun onPageStarted(view: WebView, page: String, favicon: Bitmap?) {
+                    if (mobileLoginMode && Uri.parse(page).scheme?.lowercase() !in setOf("http", "https")) return
                     if (!trustedSessionPage(Uri.parse(page))) {
                         web.stopLoading()
                         if (!downloading) fail("navigation", "下载页面打开了无法处理的链接。")
@@ -363,6 +369,63 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
                 setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             }
             dialog = panel
+        }
+
+        private fun isQuarkOrUcPackage(value: String): Boolean {
+            val name = value.lowercase()
+            return name.contains("quark") || name.contains("ucmobile") ||
+                name.contains("ucbrowser") || name == "com.uc.mobile" || name == "com.uc.browser"
+        }
+
+        private fun launchExternalLogin(uri: Uri): Boolean {
+            if (!mobileLoginMode) return false
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (scheme == "http" || scheme == "https") return false
+            if (scheme in setOf("javascript", "data", "blob", "file", "content", "about")) return false
+            val supportedScheme = scheme.startsWith("quark") || scheme.startsWith("uc") ||
+                scheme in setOf("alipays", "alipay")
+            val intent = if (scheme == "intent") {
+                val parsed = try {
+                    Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+                } catch (_: Exception) {
+                    return false
+                }
+                val targetScheme = parsed.data?.scheme?.lowercase().orEmpty()
+                val targetPackage = parsed.`package`.orEmpty()
+                if (!isQuarkOrUcPackage(targetPackage) &&
+                    !targetScheme.startsWith("quark") && !targetScheme.startsWith("uc") &&
+                    targetScheme !in setOf("alipays", "alipay")) return false
+                parsed.addCategory(Intent.CATEGORY_BROWSABLE)
+                parsed.component = null
+                parsed.flags = parsed.flags and (
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                    ).inv()
+                parsed
+            } else {
+                val external = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+                if (!supportedScheme) {
+                    val resolved = activity.packageManager
+                        .resolveActivity(external, 0)?.activityInfo?.packageName.orEmpty()
+                    if (!isQuarkOrUcPackage(resolved)) return false
+                }
+                external
+            }
+            return try {
+                activity.startActivity(intent)
+                true
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(
+                    activity,
+                    "未检测到对应的 App，请使用页面上的手机号或短信登录。",
+                    Toast.LENGTH_LONG,
+                ).show()
+                false
+            } catch (_: SecurityException) {
+                false
+            }
         }
 
         private fun hideLogin() {

@@ -32,6 +32,7 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
   private var preparingSong = false
   private var attemptedLogin = false
   private var mobileLogin = false
+  private var externalAppAlertShown = false
   private var sourceURL: URL?
   private var signedDownloadStarted = false
   private var returnedToShare = false
@@ -158,6 +159,7 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     clicked = false
     preparingSong = false
     attemptedLogin = false
+    externalAppAlertShown = false
     returnedToShare = false
     signedDownloadStarted = false
     waitFor(20)
@@ -396,18 +398,55 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
 
   public func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-    if songPage == nil,
-       let url = action.request.url,
-       Self.trustedPage(url) || (mobileLogin && Self.trustedLoginPage(url)) {
-      webView.load(action.request)
+    if songPage == nil, let url = action.request.url {
+      if openExternalLogin(url) { return nil }
+      if Self.trustedPage(url) || (mobileLogin && Self.trustedLoginPage(url)) {
+        webView.load(action.request)
+      }
     }
     return nil
   }
+
+  private func openExternalLogin(_ url: URL) -> Bool {
+    guard mobileLogin, let scheme = url.scheme?.lowercased() else { return false }
+    if scheme == "http" || scheme == "https" { return false }
+    let allowed = scheme.hasPrefix("quark") || scheme.hasPrefix("uc") ||
+      scheme == "alipays" || scheme == "alipay"
+    guard allowed else { return false }
+    #if os(iOS)
+    UIApplication.shared.open(url, options: [:]) { [weak self] success in
+      if !success {
+        DispatchQueue.main.async { self?.showExternalAppUnavailable() }
+      }
+    }
+    return true
+    #else
+    return false
+    #endif
+  }
+
+  #if os(iOS)
+  private func showExternalAppUnavailable() {
+    guard !externalAppAlertShown, let presenter = Self.topViewController() else { return }
+    externalAppAlertShown = true
+    let alert = UIAlertController(
+      title: "无法打开 App",
+      message: "未检测到对应的 App，请使用页面上的手机号或短信登录。",
+      preferredStyle: .alert
+    )
+    alert.addAction(UIAlertAction(title: "知道了", style: .default))
+    presenter.present(alert, animated: true)
+  }
+  #endif
 
   public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                preferences: WKWebpagePreferences,
                decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
     preferences.preferredContentMode = mobileLogin ? .mobile : .desktop
+    if let url = action.request.url, openExternalLogin(url) {
+      decisionHandler(.cancel, preferences)
+      return
+    }
     if action.targetFrame?.isMainFrame == false {
       decisionHandler(action.request.url?.scheme == "https" ? .allow : .cancel, preferences)
       return

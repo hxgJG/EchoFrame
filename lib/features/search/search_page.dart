@@ -3,6 +3,7 @@ import 'package:music_downloader/music_downloader.dart';
 
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
+import '../../core/models/download_task.dart';
 import '../../core/models/media_item.dart';
 import '../../shared/widgets/content_width.dart';
 import '../../shared/widgets/media_tile.dart';
@@ -167,6 +168,14 @@ class _SearchPageState extends State<SearchPage> {
                   },
                 ),
                 const SizedBox(height: 8),
+                AnimatedBuilder(
+                  animation: Listenable.merge([
+                    state.downloadChanges,
+                    state.downloadProgress,
+                  ]),
+                  builder: (context, _) =>
+                      _buildSearchDownloadBanner(context, state),
+                ),
                 if (query.isNotEmpty)
                   Align(
                     alignment: AlignmentDirectional.centerEnd,
@@ -304,6 +313,88 @@ class _SearchPageState extends State<SearchPage> {
             separatorBuilder: (context, index) => const Divider(height: 1),
           ),
       ],
+    );
+  }
+
+  Widget _buildSearchDownloadBanner(BuildContext context, LumioAppState state) {
+    final tasks = state.downloadTasks
+        .where((task) =>
+            task.status == DownloadStatus.running &&
+            task.kind == MediaKind.audio)
+        .toList(growable: false);
+    if (tasks.isEmpty) return const SizedBox.shrink();
+    final task = tasks.first;
+    final total = task.total;
+    final fraction = total != null && total > 0
+        ? (task.received / total).clamp(0.0, 1.0).toDouble()
+        : null;
+    final percent = fraction == null ? null : '${(fraction * 100).round()}%';
+    final title = tasks.length == 1
+        ? '正在下载「${task.title}」'
+        : '正在下载 ${tasks.length} 项 · 「${task.title}」';
+    final detail = task.message?.trim();
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              const SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.titleSmall,
+                    ),
+                    Text(
+                      detail?.isNotEmpty == true
+                          ? detail!
+                          : percent ?? '下载任务已创建，正在准备…',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              TextButton(
+                onPressed: () {
+                  final result = state.cancelDownloadTask(task.id);
+                  if (!result.ok) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(result.message)),
+                    );
+                  }
+                },
+                child: Text(tasks.length > 1 ? '取消当前' : '取消'),
+              ),
+            ],
+          ),
+          if (fraction != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6, right: 8),
+              child: LinearProgressIndicator(value: fraction),
+            ),
+        ],
+      ),
     );
   }
 }
