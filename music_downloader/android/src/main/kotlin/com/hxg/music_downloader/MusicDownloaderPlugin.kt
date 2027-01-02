@@ -15,6 +15,7 @@ import android.view.ViewGroup
 import android.view.Gravity
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceError
@@ -46,6 +47,56 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
     private val directFileHosts = setOf("kw-lv.kuwo.cn", "kw-er.kuwo.cn")
     private val songPath = Regex("/music/[0-9]+/?")
     private val songHosts = setOf("www.gequbao.com", "gequbao.com")
+    private val quarkAppPackages = listOf(
+        "com.quark.browser",
+        "com.quark.browser.cn",
+        "com.quark.pan",
+        "com.quark.netdisk",
+        "com.alibaba.quark",
+        "com.UCMobile",
+        "com.ucmobile",
+        "com.uc.browser",
+        "com.uc.mobile",
+    )
+    private val loginTapHookScript = """
+        (function () {
+          if (window.__lumioLoginTapHooked) return;
+          window.__lumioLoginTapHooked = true;
+          function text(el) {
+            return ((el.innerText || el.textContent || '') + ' ' +
+              (el.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim();
+          }
+          function isAppButton(el) {
+            var value = text(el);
+            if (!value || value.length > 60) return false;
+            return /打开|客户端/.test(value) && /夸克|APP|客户端/i.test(value);
+          }
+          function findControl(target) {
+            var el = target && target.nodeType === 1 ? target : target && target.parentElement;
+            for (var depth = 0; depth < 4 && el; depth++) {
+              if (el.matches && el.matches('a,button,[role="button"]') && isAppButton(el)) return el;
+              if (el.matches && el.matches('div,span') &&
+                  text(el).length <= 30 && isAppButton(el)) return el;
+              el = el.parentElement;
+            }
+            return null;
+          }
+          document.addEventListener('click', function (event) {
+            var control = findControl(event.target);
+            if (!control) return;
+            event.preventDefault();
+            event.stopPropagation();
+            var href = control.getAttribute('href') || control.getAttribute('data-url') ||
+              control.getAttribute('data-href') || control.getAttribute('data-scheme') || '';
+            if (window.webkit && window.webkit.messageHandlers &&
+                window.webkit.messageHandlers.lumioLogin) {
+              window.webkit.messageHandlers.lumioLogin.postMessage(href);
+            } else if (window.LumioLogin && window.LumioLogin.openApp) {
+              window.LumioLogin.openApp(href);
+            }
+          }, true);
+        })();
+    """.trimIndent()
     private val main = Handler(Looper.getMainLooper())
     private var channel: MethodChannel? = null
     private var activity: Activity? = null
@@ -185,6 +236,7 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
                     .replace(" Version/4.0", "").replace(" Mobile", "")
                 userAgentString = desktopUserAgent
             }
+            web.addJavascriptInterface(LoginBridge(), "LumioLogin")
             web.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (launchExternalLogin(request.url)) return true
@@ -203,6 +255,10 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
                     if (request.isForMainFrame && error.errorCode != ERROR_UNSUPPORTED_SCHEME && !downloading) {
                         fail("network", "下载页面加载失败，请检查网络后重试。")
                     }
+                }
+
+                override fun onPageFinished(view: WebView, page: String?) {
+                    if (mobileLoginMode) installLoginTapHook()
                 }
             }
             web.setDownloadListener { source, agent, disposition, mime, length ->
@@ -425,6 +481,89 @@ class MusicDownloaderPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
                 false
             } catch (_: SecurityException) {
                 false
+            }
+        }
+
+        private fun installLoginTapHook() {
+            web.evaluateJavascript(loginTapHookScript, null)
+        }
+
+        private fun startExternalLoginIntent(intent: Intent): Boolean {
+            return try {
+                activity.startActivity(intent)
+                true
+            } catch (_: ActivityNotFoundException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+        }
+
+        private fun launchLoginAppFromBridge(raw: String?) {
+            val text = raw?.trim().orEmpty()
+            val uri = if (text.isEmpty()) null else runCatching { Uri.parse(text) }.getOrNull()
+            val scheme = uri?.scheme?.lowercase().orEmpty()
+            if (uri != null && scheme.isNotEmpty() && scheme != "http" && scheme != "https") {
+                if (scheme !in setOf("javascript", "data", "blob", "file", "content", "about")) {
+                    val intent = if (scheme == "intent") {
+                        val parsed = try {
+                            Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (parsed != null &&
+                            parsed.data?.scheme?.lowercase() !in setOf("javascript", "data", "blob", "file", "content", "about")) {
+                            parsed.addCategory(Intent.CATEGORY_BROWSABLE)
+                            parsed.component = null
+                            parsed.flags = parsed.flags and (
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                                ).inv()
+                            parsed
+                        } else {
+                            null
+                        }
+                    } else {
+                        Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+                    }
+                    if (intent != null && startExternalLoginIntent(intent)) return
+                }
+            } else if (uri != null && (scheme == "http" || scheme == "https")) {
+                for (pkg in quarkAppPackages) {
+                    val intent = Intent(Intent.ACTION_VIEW, uri)
+                        .setPackage(pkg)
+                        .addCategory(Intent.CATEGORY_BROWSABLE)
+                    if (intent.resolveActivity(activity.packageManager) != null &&
+                        startExternalLoginIntent(intent)) return
+                }
+            }
+            if (launchQuarkAppHome()) return
+            Toast.makeText(
+                activity,
+                "未检测到对应的 App，请使用页面上的手机号或短信登录。",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+
+        private fun launchQuarkAppHome(): Boolean {
+            for (pkg in quarkAppPackages) {
+                val intent = activity.packageManager.getLaunchIntentForPackage(pkg) ?: continue
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (startExternalLoginIntent(intent)) return true
+            }
+            return false
+        }
+
+        private inner class LoginBridge {
+            @JavascriptInterface
+            fun openApp(url: String?) {
+                main.post {
+                    if (!cancelled.get() && mobileLoginMode) {
+                        launchLoginAppFromBridge(url)
+                    }
+                }
             }
         }
 

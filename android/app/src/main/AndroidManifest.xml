@@ -79,6 +79,15 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <package android:name="com.quark.browser"/>
+        <package android:name="com.quark.browser.cn"/>
+        <package android:name="com.quark.pan"/>
+        <package android:name="com.quark.netdisk"/>
+        <package android:name="com.alibaba.quark"/>
+        <package android:name="com.UCMobile"/>
+        <package android:name="com.ucmobile"/>
+        <package android:name="com.uc.browser"/>
+        <package android:name="com.uc.mobile"/>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>

@@ -9,13 +9,52 @@ import Cocoa
 import FlutterMacOS
 #endif
 
-public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationDelegate, WKUIDelegate {
+public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
   private static let sharePath = #"^/s/[A-Za-z0-9]+/?$"#
   private static let songPath = #"^/music/[0-9]+/?$"#
   private static let songHosts: Set<String> = ["www.gequbao.com", "gequbao.com"]
   private static let pageHosts: Set<String> = ["pan.quark.cn", "uop.quark.cn", "account.quark.cn"]
   fileprivate static let audioExtensions: Set<String> = ["mp3", "flac", "m4a", "aac", "wav", "ogg", "opus", "aiff", "alac"]
   fileprivate static let maxBytes: Int64 = 256 * 1024 * 1024
+  private static let loginTapHookScript = #"""
+  (function () {
+    if (window.__lumioLoginTapHooked) return;
+    window.__lumioLoginTapHooked = true;
+    function text(el) {
+      return ((el.innerText || el.textContent || '') + ' ' +
+        (el.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim();
+    }
+    function isAppButton(el) {
+      var value = text(el);
+      if (!value || value.length > 60) return false;
+      return /打开|客户端/.test(value) && /夸克|APP|客户端/i.test(value);
+    }
+    function findControl(target) {
+      var el = target && target.nodeType === 1 ? target : target && target.parentElement;
+      for (var depth = 0; depth < 4 && el; depth++) {
+        if (el.matches && el.matches('a,button,[role="button"]') && isAppButton(el)) return el;
+        if (el.matches && el.matches('div,span') &&
+            text(el).length <= 30 && isAppButton(el)) return el;
+        el = el.parentElement;
+      }
+      return null;
+    }
+    document.addEventListener('click', function (event) {
+      var control = findControl(event.target);
+      if (!control) return;
+      event.preventDefault();
+      event.stopPropagation();
+      var href = control.getAttribute('href') || control.getAttribute('data-url') ||
+        control.getAttribute('data-href') || control.getAttribute('data-scheme') || '';
+      if (window.webkit && window.webkit.messageHandlers &&
+          window.webkit.messageHandlers.lumioLogin) {
+        window.webkit.messageHandlers.lumioLogin.postMessage(href);
+      } else if (window.LumioLogin && window.LumioLogin.openApp) {
+        window.LumioLogin.openApp(href);
+      }
+    }, true);
+  })();
+  """#
   #if os(iOS)
   private static let mobileUserAgent =
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
@@ -125,6 +164,9 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     }
     #if os(iOS)
     configuration.defaultWebpagePreferences.preferredContentMode = .desktop
+    let loginController = WKUserContentController()
+    loginController.add(self, name: "lumioLogin")
+    configuration.userContentController = loginController
     let frame = UIScreen.main.bounds
     #else
     let frame = NSRect(x: 0, y: 0, width: 860, height: 650)
@@ -380,6 +422,9 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     webView?.navigationDelegate = nil
     webView?.uiDelegate = nil
     webView?.stopLoading()
+    #if os(iOS)
+    webView?.configuration.userContentController.removeScriptMessageHandler(forName: "lumioLogin")
+    #endif
     if songPage != nil {
       #if os(iOS)
       webView?.removeFromSuperview()
@@ -438,6 +483,64 @@ public final class MusicDownloaderPlugin: NSObject, FlutterPlugin, WKNavigationD
     presenter.present(alert, animated: true)
   }
   #endif
+
+  public func userContentController(_ userContentController: WKUserContentController,
+                                    didReceive message: WKScriptMessage) {
+    guard message.name == "lumioLogin", mobileLogin else { return }
+    #if os(iOS)
+    let raw = message.body as? String ?? ""
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.mobileLogin else { return }
+      self.openLoginAppFromBridge(raw)
+    }
+    #endif
+  }
+
+  #if os(iOS)
+  private func openLoginAppFromBridge(_ raw: String) {
+    externalAppAlertShown = false
+    let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !text.isEmpty, let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+       scheme != "http" && scheme != "https" {
+      if ["javascript", "data", "blob", "file", "content", "about"].contains(scheme) { return }
+      UIApplication.shared.open(url, options: [:]) { [weak self] success in
+        guard !success else { return }
+        DispatchQueue.main.async { self?.openQuarkAppHome() }
+      }
+      return
+    }
+    if !text.isEmpty, let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+       (scheme == "http" || scheme == "https") {
+      UIApplication.shared.open(url, options: [.universalLinksOnly: true]) { [weak self] success in
+        guard !success else { return }
+        DispatchQueue.main.async { self?.openQuarkAppHome() }
+      }
+      return
+    }
+    openQuarkAppHome()
+  }
+
+  private func openQuarkAppHome(_ schemes: [String] = ["quark://", "quarkcn://", "quarkpan://", "quarkapp://"]) {
+    guard let first = schemes.first, let url = URL(string: first) else {
+      showExternalAppUnavailable()
+      return
+    }
+    UIApplication.shared.open(url, options: [:]) { [weak self] success in
+      DispatchQueue.main.async {
+        guard let self else { return }
+        if !success {
+          self.openQuarkAppHome(Array(schemes.dropFirst()))
+        }
+      }
+    }
+  }
+  #endif
+
+  public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    if mobileLogin {
+      webView.evaluateJavaScript(Self.loginTapHookScript, completionHandler: nil)
+    }
+  }
 
   public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                preferences: WKWebpagePreferences,
